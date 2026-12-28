@@ -355,7 +355,7 @@ BEGIN
     TRIM(p_name),
     COALESCE(TRIM(p_description), ''),
     UPPER(TRIM(p_base_currency)),
-    CASE WHEN p_preset = 'paris2027' THEN 1039800 ELSE 0 END,
+    CASE WHEN p_preset = 'paris2027' THEN 1039800 ELSE 190000 END,
     v_uid
   )
   RETURNING * INTO v_group;
@@ -383,12 +383,11 @@ BEGIN
       (v_group.id, 'divers', 'Divers & imprévus', 'Imprévus', '#38bdf8', 60000, 80, '300 CHF / pers. de sécurité', 6);
   ELSE
     INSERT INTO public.categories (group_id, slug, label, short_label, color, budget_cents, alert_threshold_pct, hint, sort_order) VALUES
-      (v_group.id, 'logement', 'Logement & hébergement', 'Logement', '#6ea8fe', 0, 80, 'Loyer, Airbnb, hôtel', 1),
-      (v_group.id, 'nourriture', 'Courses & restaurants', 'Nourriture', '#34d399', 0, 80, 'Supermarchés, restos, boulangerie', 2),
-      (v_group.id, 'transport', 'Transports & trajets', 'Transport', '#fb7185', 0, 80, 'Trains, métro, essence, péages', 3),
-      (v_group.id, 'sorties', 'Sorties & activités', 'Sorties', '#fbbf24', 0, 80, 'Bars, concerts, musées, ciné', 4),
-      (v_group.id, 'abonnements', 'Abonnements & charges', 'Charges', '#a78bfa', 0, 80, 'Internet, électricité, streaming', 5),
-      (v_group.id, 'divers', 'Divers & imprévus', 'Divers', '#38bdf8', 0, 80, 'Autres dépenses partagées', 6);
+      (v_group.id, 'logement', 'Logement', 'Logement', '#6ea8fe', 100000, 80, 'Loyer, Airbnb, hôtel', 1),
+      (v_group.id, 'nourriture', 'Courses & restos', 'Courses', '#34d399', 40000, 80, 'Supermarchés, repas', 2),
+      (v_group.id, 'transport', 'Transports', 'Transport', '#fb7185', 15000, 80, 'Train, métro, essence', 3),
+      (v_group.id, 'sorties', 'Sorties', 'Sorties', '#fbbf24', 20000, 80, 'Bars, concerts, ciné', 4),
+      (v_group.id, 'divers', 'Divers', 'Divers', '#a78bfa', 15000, 80, 'Imprévus partagés', 5);
   END IF;
 
   INSERT INTO public.audit_logs (group_id, actor_user_id, actor_name, entity_type, entity_id, action, summary, after_data)
@@ -1079,8 +1078,16 @@ CREATE POLICY "members_insert_admin" ON public.group_members
 DROP POLICY IF EXISTS "members_update_admin_or_self_profile" ON public.group_members;
 CREATE POLICY "members_update_admin_or_self_profile" ON public.group_members
   FOR UPDATE TO authenticated
-  USING (public.has_group_role(group_id, ARRAY['admin']) OR user_id = auth.uid())
-  WITH CHECK (public.has_group_role(group_id, ARRAY['admin']) OR user_id = auth.uid());
+  USING (
+    public.has_group_role(group_id, ARRAY['admin'])
+    OR user_id = auth.uid()
+    OR (user_id IS NULL AND public.has_group_role(group_id, ARRAY['member']))
+  )
+  WITH CHECK (
+    public.has_group_role(group_id, ARRAY['admin'])
+    OR user_id = auth.uid()
+    OR (user_id IS NULL AND public.has_group_role(group_id, ARRAY['member']))
+  );
 
 DROP POLICY IF EXISTS "members_delete_admin" ON public.group_members;
 CREATE POLICY "members_delete_admin" ON public.group_members

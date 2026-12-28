@@ -38,6 +38,23 @@ export async function getSession() {
   return data.session;
 }
 
+export async function ensureFreshSession() {
+  const sb = getSupabaseClient();
+  const { data, error } = await sb.auth.getSession();
+  if (error) throw error;
+  if (!data.session) {
+    throw new Error("AUTH_REQUIRED: Session expirée. Reconnecte-toi.");
+  }
+  // Rafraîchit le JWT si proche d'expiration ou au retour hors-ligne
+  const expiresAt = (data.session.expires_at || 0) * 1000;
+  if (expiresAt - Date.now() < 5 * 60 * 1000) {
+    const refreshed = await sb.auth.refreshSession();
+    if (refreshed.error) throw refreshed.error;
+    return refreshed.data.session;
+  }
+  return data.session;
+}
+
 export function onAuthStateChange(callback) {
   const sb = getSupabaseClient();
   const { data } = sb.auth.onAuthStateChange((event, session) => {

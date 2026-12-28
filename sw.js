@@ -1,4 +1,4 @@
-const CACHE_NAME = "life-shell-v3";
+const CACHE_NAME = "life-shell-v4";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
@@ -9,6 +9,7 @@ const SHELL_ASSETS = [
   "./js/utils.js",
   "./js/export.js",
   "./js/supabase-client.js",
+  "./js/offline-queue.js",
   "./js/demo-store.js",
   "./js/modals.js",
   "./js/app.js",

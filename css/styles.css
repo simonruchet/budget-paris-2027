@@ -240,15 +240,24 @@ body.sheet-open {
 }
 
 .sync-dot-btn {
-  width: 34px;
-  height: 34px;
+  min-width: 36px;
+  height: 36px;
+  padding: 0 9px;
   border-radius: 999px;
   background: var(--surface);
   border: 1px solid var(--border);
-  display: grid;
-  place-items: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
   cursor: pointer;
-  padding: 0;
+  color: var(--text);
+}
+
+.sync-count {
+  font-size: 0.72rem;
+  font-weight: 800;
+  color: var(--amber);
 }
 
 .status-dot {

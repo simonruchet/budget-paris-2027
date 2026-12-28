@@ -656,7 +656,7 @@ export function openMemberProfileModal(app, member) {
   const baseCur = group.base_currency || "CHF";
   const isAdmin = app.isAdmin();
   const isMe = !app.isDemoMode && member.user_id === app.session?.user?.id;
-  const canEditIdentity = isAdmin || isMe || app.isDemoMode;
+  const canEditIdentity = isAdmin || isMe || app.isDemoMode || (!member.user_id && app.canWrite());
 
   let grantCur = app.displayCurrency || baseCur;
   const displayedGrant = convertDisplayCents(
@@ -1130,10 +1130,14 @@ export function openGroupSwitcherModal(app, initialTab = "list") {
 export function openSettlementModal(app, preset = null) {
   const { group, members } = app.data;
   const baseCur = group.base_currency || "CHF";
+  let cur = app.displayCurrency || baseCur;
   const fromId = preset?.fromMemberId || members[0]?.id || "";
   const toId =
     preset?.toMemberId || members.find((m) => m.id !== fromId)?.id || members[0]?.id || "";
-  const amtStr = preset?.amountCents ? (preset.amountCents / 100).toFixed(2) : "";
+  const displayedPreset = preset?.amountCents
+    ? convertDisplayCents(preset.amountCents, baseCur, cur, app.displayFxRate)
+    : 0;
+  const amtStr = displayedPreset ? (displayedPreset / 100).toFixed(2) : "";
 
   const memberOpts = (selected) =>
     members
@@ -1149,41 +1153,65 @@ export function openSettlementModal(app, preset = null) {
     <form id="settlementModalForm" class="form-stack">
       <div class="form-grid">
         <div class="field">
-          <label for="stFrom">De</label>
+          <label for="stFrom">De (celui qui paie)</label>
           <select id="stFrom">${memberOpts(fromId)}</select>
         </div>
         <div class="field">
-          <label for="stTo">À</label>
+          <label for="stTo">À (celui qui reçoit)</label>
           <select id="stTo">${memberOpts(toId)}</select>
         </div>
       </div>
-      <div class="form-grid">
-        <div class="field">
-          <label for="stAmount">Montant (${escapeHtml(baseCur)})</label>
+      <div class="field">
+        <label for="stAmount">Montant</label>
+        <div class="amount-row">
           <input type="text" inputmode="decimal" id="stAmount" value="${escapeHtml(
             amtStr
           )}" placeholder="0.00" required />
+          <div class="segmented segmented-2" id="stCurSwitch">
+            <button type="button" class="seg-btn ${cur === "CHF" ? "active" : ""}" data-stcur="CHF">CHF</button>
+            <button type="button" class="seg-btn ${cur === "EUR" ? "active" : ""}" data-stcur="EUR">EUR</button>
+          </div>
         </div>
-        <div class="field">
-          <label for="stDate">Date</label>
-          <input type="date" id="stDate" value="${escapeHtml(getLocalISODate())}" required />
-        </div>
+      </div>
+      <div class="field">
+        <label for="stDate">Date</label>
+        <input type="date" id="stDate" value="${escapeHtml(getLocalISODate())}" required />
       </div>
       <div class="field">
         <label for="stNote">Note</label>
         <input type="text" id="stNote" placeholder="TWINT, virement…" />
       </div>
-      <button type="submit" class="btn btn-primary btn-block" id="stSubmitBtn">Valider ✓</button>
+      <button type="submit" class="btn btn-primary btn-block" id="stSubmitBtn">Valider le virement ✓</button>
     </form>
   `;
 
-  openModal("Remboursement", html);
+  openModal("Enregistrer un virement", html);
+
+  const stInput = document.getElementById("stAmount");
+  document.querySelectorAll("#stCurSwitch [data-stcur]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const nextCur = btn.dataset.stcur;
+      if (nextCur === cur) return;
+      haptic(8);
+      const cents = Math.max(0, parseAmountToCents(stInput.value));
+      if (cents > 0) {
+        stInput.value = (
+          convertDisplayCents(cents, cur, nextCur, app.displayFxRate) / 100
+        ).toFixed(2);
+      }
+      cur = nextCur;
+      document
+        .querySelectorAll("#stCurSwitch [data-stcur]")
+        .forEach((b) => b.classList.toggle("active", b === btn));
+    });
+  });
 
   document.getElementById("settlementModalForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     const fromMemberId = document.getElementById("stFrom").value;
     const toMemberId = document.getElementById("stTo").value;
-    const amountCents = parseAmountToCents(document.getElementById("stAmount").value);
+    const rawCents = parseAmountToCents(stInput.value);
+    const amountCents = convertDisplayCents(rawCents, cur, baseCur, app.displayFxRate);
     if (fromMemberId === toMemberId || amountCents <= 0) {
       app.toast("Vérifie les membres et le montant.", true);
       return;

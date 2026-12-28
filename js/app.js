@@ -1,8 +1,10 @@
 import {
   LOCAL_PREFS_KEY,
+  MEMBER_COLORS,
   ROLE_LABELS,
   SPLIT_MODE_LABELS,
   FREQUENCY_LABELS,
+  STARTER_BUDGET_TEMPLATE,
 } from "./config.js";
 import {
   formatCents,
@@ -32,6 +34,15 @@ import {
   buildWhatsAppSummary,
 } from "./export.js";
 import * as sbApi from "./supabase-client.js";
+import {
+  isNetworkError,
+  saveGroupSnapshot,
+  loadGroupSnapshot,
+  getOutbox,
+  enqueueOperation,
+  applyOutboxToSnapshot,
+  replayOutbox,
+} from "./offline-queue.js";
 import { demoStore } from "./demo-store.js";
 import {
   closeModal,
@@ -60,6 +71,8 @@ class LifeApp {
     this.groups = [];
     this.activeGroupId = null;
     this.activeTab = "overview";
+    this.isSyncing = false;
+    this.myQuickSelectedColor = "#6ea8fe";
 
     // Filtres Dépenses strictement séparés
     this.selectedMemberIds = new Set(); // vide = tous les membres
@@ -67,6 +80,8 @@ class LifeApp {
     this.expenseSearch = "";
     this.expenseSort = "date_desc";
 
+    // Dernier snapshot serveur brut + vue projetée avec file hors-ligne
+    this.lastServerData = null;
     this.data = {
       group: null,
       members: [],
@@ -127,13 +142,30 @@ class LifeApp {
     el.textContent = message;
     el.className = "toast show" + (isError ? " error" : "");
     clearTimeout(this.toastTimer);
-    this.toastTimer = setTimeout(() => el.classList.remove("show"), 2600);
+    this.toastTimer = setTimeout(() => el.classList.remove("show"), 3000);
   }
 
   setSyncStatus(state, title) {
     const btn = document.getElementById("syncStatusBtn");
     btn.className = "sync-dot-btn " + state;
     btn.title = title;
+    this.updatePendingBadge();
+  }
+
+  updatePendingBadge() {
+    const badge = document.getElementById("pendingSyncBadge");
+    if (!badge) return;
+    if (this.isDemoMode) {
+      badge.classList.add("hidden");
+      return;
+    }
+    const count = getOutbox(this.activeGroupId).length;
+    if (count > 0) {
+      badge.textContent = String(count);
+      badge.classList.remove("hidden");
+    } else {
+      badge.classList.add("hidden");
+    }
   }
 
   getDefaultDisplayName() {
@@ -303,7 +335,7 @@ class LifeApp {
       btn.addEventListener("click", () => this.switchTab(btn.dataset.gotoTab));
     });
 
-    // Topbar & ajout rapide
+    // Topbar : groupe & bouton de reconnexion/synchro complète
     document
       .getElementById("openGroupSwitcherBtn")
       .addEventListener("click", () => openGroupSwitcherModal(this, "list"));
@@ -313,7 +345,7 @@ class LifeApp {
       if (this.isDemoMode) {
         this.toast("Mode démo local");
       } else {
-        this.refreshActiveGroup({ showToast: true });
+        this.forceReconnectAndSync({ showToast: true });
       }
     });
 
@@ -365,11 +397,38 @@ class LifeApp {
     document.getElementById("addCategoryBtn").addEventListener("click", () => {
       if (this.canWrite()) openCategoryModal(this, null);
     });
+    document.getElementById("applyStarterTemplateBtn").addEventListener("click", () => {
+      this.handleApplyStarterTemplate();
+    });
     document.getElementById("addRecurringBtn").addEventListener("click", () => {
       if (this.canWrite()) openRecurringModal(this, null);
     });
     document.getElementById("generateDueBtn").addEventListener("click", () => {
       this.handleGenerateAllDueRecurring();
+    });
+
+    // Groupe → Mon compte (édition rapide pseudo + couleur)
+    document.getElementById("myProfileQuickForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const me = this.getMyMember();
+      if (!me) return;
+      const pseudo = document.getElementById("myQuickPseudo").value.trim();
+      if (!pseudo) return;
+      const btn = document.getElementById("myQuickProfileSaveBtn");
+      btn.disabled = true;
+      try {
+        await this.handleUpdateMemberProfile(me, {
+          displayName: pseudo,
+          color: this.myQuickSelectedColor || me.color,
+          initialGrantCents: me.initial_grant_cents || 0,
+          role: me.role,
+        });
+        haptic(12);
+      } catch (err) {
+        this.toast(formatErrorMessage(err), true);
+      } finally {
+        btn.disabled = false;
+      }
     });
 
     // Groupe & Exports
@@ -458,20 +517,26 @@ class LifeApp {
       }
     });
 
-    // Réseau & sortie de veille
+    // Retour Wi-Fi / 4G & sortie de veille : reconnexion auto + replay file hors-ligne
     window.addEventListener("online", () => {
       if (!this.isDemoMode && this.activeGroupId) {
-        this.setSyncStatus("syncing", "Reconnexion…");
-        this.refreshActiveGroup({ silent: true });
-        this.attachRealtime();
+        this.forceReconnectAndSync({ showToast: true });
       }
     });
     window.addEventListener("offline", () => {
-      if (!this.isDemoMode) this.setSyncStatus("offline", "Hors ligne");
+      if (!this.isDemoMode) {
+        this.setSyncStatus("offline", "Hors ligne — modifications gardées en local");
+        this.toast("Hors ligne : tes ajouts seront synchronisés au retour du réseau");
+      }
     });
     document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "visible" && !this.isDemoMode && this.activeGroupId) {
-        this.refreshActiveGroup({ silent: true });
+      if (
+        document.visibilityState === "visible" &&
+        !this.isDemoMode &&
+        this.activeGroupId &&
+        navigator.onLine !== false
+      ) {
+        this.forceReconnectAndSync({ showToast: false });
       }
     });
 
@@ -491,7 +556,7 @@ class LifeApp {
   }
 
   // ==========================================================================
-  // AUTH & SYNC
+  // AUTH, RECONNETION COMPLÈTE & FILE HORS-LIGNE
   // ==========================================================================
 
   showAuthScreen() {
@@ -558,6 +623,8 @@ class LifeApp {
     this.showAppShell();
     this.setSyncStatus("syncing", "Chargement…");
 
+    const prefs = this.loadPrefs();
+
     try {
       if (this.session?.user?.id) {
         this.profile = await sbApi.fetchMyProfile(this.session.user.id).catch(() => null);
@@ -589,15 +656,29 @@ class LifeApp {
         return;
       }
 
-      const prefs = this.loadPrefs();
       const targetId =
         this.groups.find((g) => g.id === prefs.activeGroupId)?.id || this.groups[0].id;
       await this.selectGroup(targetId);
     } catch (err) {
+      // Si hors-ligne au démarrage et cache local présent : charger immédiatement le cache !
+      if (isNetworkError(err) && prefs.activeGroupId) {
+        const cached = loadGroupSnapshot(prefs.activeGroupId);
+        if (cached && cached.group) {
+          this.activeGroupId = prefs.activeGroupId;
+          this.groups = [cached.group];
+          this.lastServerData = cached;
+          this.data = applyOutboxToSnapshot(cached, this.activeGroupId);
+          this.setSyncStatus("offline", "Hors ligne — cache local actif");
+          this.renderAll();
+          this.toast("Hors ligne : affichage des données locales");
+          return;
+        }
+      }
+
       const msg = String(err?.message || "");
       const banner = document.getElementById("schemaErrorBanner");
       const text = document.getElementById("schemaErrorText");
-      this.setSyncStatus("offline", "SQL requis");
+      this.setSyncStatus("offline", formatErrorMessage(err));
       if (msg.includes("does not exist") || msg.includes("42P01") || msg.includes("schema cache")) {
         text.textContent = "Exécute `supabase/schema.sql` dans Supabase SQL Editor puis réessaie.";
       } else if (msg.includes("permission denied") || msg.includes("42501")) {
@@ -617,10 +698,7 @@ class LifeApp {
     const searchEl = document.getElementById("expenseSearchInput");
     if (searchEl) searchEl.value = "";
     this.savePrefs({ activeGroupId: groupId });
-    await this.refreshActiveGroup();
-    if (!this.isDemoMode) {
-      this.attachRealtime();
-    }
+    await this.forceReconnectAndSync({ showToast: false });
   }
 
   attachRealtime() {
@@ -633,45 +711,193 @@ class LifeApp {
       },
       (status) => {
         if (status === "SUBSCRIBED") {
-          this.setSyncStatus("live", "Synchronisé en direct");
-        } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
-          this.setSyncStatus("offline", "Reconnexion…");
+          const pending = getOutbox(this.activeGroupId).length;
+          this.setSyncStatus(
+            pending > 0 ? "syncing" : "live",
+            pending > 0 ? `${pending} modif(s) en attente` : "En direct"
+          );
+        } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") {
+          this.setSyncStatus("offline", "Temps réel déconnecté — appuie pour reconnecter");
         }
       }
     );
   }
 
-  async refreshActiveGroup({ silent = false, showToast = false } = {}) {
-    if (!this.activeGroupId) return;
-    if (!silent && !this.isDemoMode) {
-      this.setSyncStatus("syncing", "Synchro…");
-    }
-    try {
-      if (this.isDemoMode) {
-        this.groups = demoStore.fetchMyGroups();
-        this.data = demoStore.fetchGroupData(this.activeGroupId);
-      } else {
-        this.data = await sbApi.fetchGroupData(this.activeGroupId);
-        // Si le groupe n'a pas encore la colonne global_budget_cents en base, on récupère l'éventuel fallback local
-        if (this.data.group && this.data.group.global_budget_cents === undefined) {
-          const prefs = this.loadPrefs();
-          this.data.group.global_budget_cents =
-            prefs.fallbackGlobalBudgets?.[this.data.group.id] || 0;
-        }
-        const idx = this.groups.findIndex((g) => g.id === this.data.group.id);
-        if (idx >= 0) this.groups[idx] = this.data.group;
-        this.setSyncStatus("live", "Synchronisé en direct");
+  /**
+   * Exécute une opération issue de la file d'attente hors-ligne contre Supabase.
+   */
+  async executeQueuedOperation(op) {
+    const p = op.payload || {};
+    if (op.type === "expense_save") {
+      await sbApi.saveExpense({ ...p, expenseId: p.expenseId && !String(p.expenseId).startsWith("offline-") ? p.expenseId : null });
+    } else if (op.type === "expense_delete") {
+      await sbApi.deleteExpense(p.expenseId, p.expectedVersion ?? null);
+    } else if (op.type === "settlement_create") {
+      await sbApi.createSettlement(p);
+    } else if (op.type === "settlement_delete") {
+      await sbApi.deleteSettlement(p.settlementId);
+    } else if (op.type === "category_save") {
+      await sbApi.saveCategory(op.groupId, {
+        ...p.cat,
+        id: p.cat?.id && !String(p.cat.id).startsWith("offline-") ? p.cat.id : null,
+      });
+    } else if (op.type === "category_delete") {
+      await sbApi.deleteCategory(op.groupId, p.cat);
+    } else if (op.type === "member_profile") {
+      await sbApi.updateMemberProfile(op.groupId, p.memberId, {
+        displayName: p.displayName,
+        color: p.color,
+        initialGrantCents: p.initialGrantCents,
+      });
+      if (this.isAdmin() && p.roleChanged && p.role) {
+        await sbApi.updateMemberRole(p.memberId, p.role);
       }
-      this.renderAll();
-      if (showToast) this.toast("À jour ✓");
-    } catch (err) {
-      if (!this.isDemoMode) this.setSyncStatus("offline", "Hors ligne");
-      if (!silent) this.toast(formatErrorMessage(err), true);
+    } else if (op.type === "global_budget") {
+      await sbApi.updateGroupGlobalBudget(op.groupId, p.globalBudgetCents);
     }
   }
 
+  /**
+   * Reconnexion complète déclenchée par le bouton voyant ou le retour du Wi-Fi :
+   * 1. Vérifie/rafraîchit la session Auth Supabase
+   * 2. Rejoue la file d'attente hors-ligne (FIFO)
+   * 3. Ré-abonne Supabase Realtime
+   * 4. Recharge les données fraîches du serveur et met à jour le cache local
+   * Sépare strictement les erreurs réseau/Supabase du rendu UI.
+   */
+  async forceReconnectAndSync({ showToast = false } = {}) {
+    if (this.isDemoMode) {
+      await this.refreshActiveGroup({ showToast });
+      return;
+    }
+    if (!this.activeGroupId) {
+      await this.bootAuthenticated();
+      return;
+    }
+    if (this.isSyncing) return;
+    this.isSyncing = true;
+    this.setSyncStatus("syncing", "Reconnexion…");
+
+    let replayResult = { applied: 0, remaining: 0, networkError: null, conflicts: [], droppedErrors: [] };
+
+    try {
+      // 1. Auth fraîche
+      this.session = await sbApi.ensureFreshSession();
+
+      // 2. Replay des modifications hors-ligne en attente
+      if (getOutbox(this.activeGroupId).length > 0) {
+        replayResult = await replayOutbox(
+          (op) => this.executeQueuedOperation(op),
+          this.activeGroupId
+        );
+        if (replayResult.networkError) {
+          throw replayResult.networkError;
+        }
+      }
+
+      // 3. Refetch serveur + sauvegarde snapshot cache
+      const fresh = await sbApi.fetchGroupData(this.activeGroupId);
+      if (fresh.group && fresh.group.global_budget_cents === undefined) {
+        const prefs = this.loadPrefs();
+        fresh.group.global_budget_cents = prefs.fallbackGlobalBudgets?.[fresh.group.id] || 0;
+      }
+      this.lastServerData = fresh;
+      saveGroupSnapshot(this.activeGroupId, fresh);
+      this.data = applyOutboxToSnapshot(fresh, this.activeGroupId);
+
+      const idx = this.groups.findIndex((g) => g.id === fresh.group.id);
+      if (idx >= 0) this.groups[idx] = fresh.group;
+
+      document.getElementById("schemaErrorBanner").classList.add("hidden");
+
+      // 4. Ré-abonnement Realtime propre
+      this.attachRealtime();
+      this.setSyncStatus("live", "En direct");
+
+      if (replayResult.conflicts.length > 0) {
+        this.toast(
+          `${replayResult.conflicts.length} conflit(s) détecté(s) : version serveur conservée`,
+          true
+        );
+      } else if (replayResult.droppedErrors.length > 0) {
+        this.toast(formatErrorMessage(replayResult.droppedErrors[0].message), true);
+      } else if (replayResult.applied > 0) {
+        this.toast(`${replayResult.applied} modif(s) synchronisée(s) ✓`);
+      } else if (showToast) {
+        this.toast("Reconnecté & à jour ✓");
+      }
+    } catch (err) {
+      const msg = formatErrorMessage(err);
+      this.setSyncStatus("offline", msg);
+
+      // Si on a un cache local, l'afficher sans crasher l'écran
+      if (!this.data.group) {
+        const cached = loadGroupSnapshot(this.activeGroupId);
+        if (cached) {
+          this.lastServerData = cached;
+          this.data = applyOutboxToSnapshot(cached, this.activeGroupId);
+        }
+      }
+
+      if (showToast || String(err?.message || "").includes("AUTH_REQUIRED")) {
+        this.toast(msg, true);
+      }
+    } finally {
+      this.isSyncing = false;
+      this.updatePendingBadge();
+    }
+
+    // Rendu UI isolé hors du try/catch réseau : une erreur de rendu ne passe JAMAIS le voyant au rouge !
+    this.renderAll();
+  }
+
+  async refreshActiveGroup({ silent = false, showToast = false } = {}) {
+    if (!this.activeGroupId) return;
+    if (this.isDemoMode) {
+      this.groups = demoStore.fetchMyGroups();
+      this.data = demoStore.fetchGroupData(this.activeGroupId);
+      this.renderAll();
+      if (showToast) this.toast("À jour ✓");
+      return;
+    }
+
+    if (!silent) this.setSyncStatus("syncing", "Synchro…");
+    try {
+      const fresh = await sbApi.fetchGroupData(this.activeGroupId);
+      if (fresh.group && fresh.group.global_budget_cents === undefined) {
+        const prefs = this.loadPrefs();
+        fresh.group.global_budget_cents = prefs.fallbackGlobalBudgets?.[fresh.group.id] || 0;
+      }
+      this.lastServerData = fresh;
+      saveGroupSnapshot(this.activeGroupId, fresh);
+      this.data = applyOutboxToSnapshot(fresh, this.activeGroupId);
+      const idx = this.groups.findIndex((g) => g.id === fresh.group.id);
+      if (idx >= 0) this.groups[idx] = fresh.group;
+
+      const pending = getOutbox(this.activeGroupId).length;
+      this.setSyncStatus(
+        pending > 0 ? "syncing" : "live",
+        pending > 0 ? `${pending} modif(s) en attente` : "En direct"
+      );
+      if (showToast) this.toast("À jour ✓");
+    } catch (err) {
+      this.setSyncStatus("offline", formatErrorMessage(err));
+      if (!silent) this.toast(formatErrorMessage(err), true);
+    }
+
+    // Rendu isolé
+    this.renderAll();
+  }
+
+  applyOfflineOptimisticUpdate() {
+    const base = this.lastServerData || loadGroupSnapshot(this.activeGroupId) || this.data;
+    this.data = applyOutboxToSnapshot(base, this.activeGroupId);
+    this.setSyncStatus("offline", "Hors ligne — modifications en attente");
+    this.renderAll();
+  }
+
   // ==========================================================================
-  // ACTIONS MÉTIER
+  // ACTIONS MÉTIER (EN LIGNE + FALLBACK HORS-LIGNE PROPRE)
   // ==========================================================================
 
   async handleCreateGroup(opts) {
@@ -691,84 +917,257 @@ class LifeApp {
   async handleUpdateGlobalBudget(globalBudgetCents) {
     if (this.isDemoMode) {
       demoStore.updateGroupGlobalBudget(this.activeGroupId, globalBudgetCents);
-    } else {
-      try {
-        await sbApi.updateGroupGlobalBudget(this.activeGroupId, globalBudgetCents);
-      } catch (err) {
-        // Fallback gracieux si la colonne global_budget_cents n'a pas encore été ajoutée via schema.sql
-        if (String(err?.message || "").includes("global_budget_cents")) {
-          const prefs = this.loadPrefs();
-          const map = { ...(prefs.fallbackGlobalBudgets || {}), [this.activeGroupId]: globalBudgetCents };
-          this.savePrefs({ fallbackGlobalBudgets: map });
-          if (this.data.group) this.data.group.global_budget_cents = globalBudgetCents;
-          this.renderAll();
-          this.toast("Enregistré en local — relance schema.sql pour synchroniser");
-          return;
-        }
-        throw err;
-      }
+      await this.refreshActiveGroup({ silent: true });
+      this.toast("Budget max mis à jour ✓");
+      return;
     }
-    await this.refreshActiveGroup({ silent: true });
-    this.toast("Budget global mis à jour ✓");
+    try {
+      await sbApi.updateGroupGlobalBudget(this.activeGroupId, globalBudgetCents);
+      await this.refreshActiveGroup({ silent: true });
+      this.toast("Budget max mis à jour ✓");
+    } catch (err) {
+      if (isNetworkError(err)) {
+        enqueueOperation({
+          groupId: this.activeGroupId,
+          type: "global_budget",
+          payload: { globalBudgetCents },
+        });
+        this.applyOfflineOptimisticUpdate();
+        this.toast("Hors ligne — budget max en attente");
+        return;
+      }
+      if (String(err?.message || "").includes("global_budget_cents")) {
+        const prefs = this.loadPrefs();
+        const map = { ...(prefs.fallbackGlobalBudgets || {}), [this.activeGroupId]: globalBudgetCents };
+        this.savePrefs({ fallbackGlobalBudgets: map });
+        if (this.data.group) this.data.group.global_budget_cents = globalBudgetCents;
+        this.renderAll();
+        this.toast("Enregistré en local — relance schema.sql pour synchroniser");
+        return;
+      }
+      throw err;
+    }
   }
 
   async handleSaveExpense(payload) {
     if (this.isDemoMode) {
       demoStore.saveExpense(payload);
-    } else {
-      await sbApi.saveExpense(payload);
+      await this.refreshActiveGroup({ silent: true });
+      this.toast(payload.expenseId ? "Modifié ✓" : "Ajouté ✓");
+      return;
     }
-    await this.refreshActiveGroup({ silent: true });
-    this.toast(payload.expenseId ? "Modifié ✓" : "Ajouté ✓");
+    try {
+      if (payload.expenseId && String(payload.expenseId).startsWith("offline-")) {
+        throw new Error("Failed to fetch");
+      }
+      await sbApi.saveExpense(payload);
+      await this.refreshActiveGroup({ silent: true });
+      this.toast(payload.expenseId ? "Modifié ✓" : "Ajouté ✓");
+    } catch (err) {
+      if (isNetworkError(err)) {
+        enqueueOperation({
+          groupId: this.activeGroupId,
+          type: "expense_save",
+          payload,
+        });
+        this.applyOfflineOptimisticUpdate();
+        this.toast("Hors ligne — dépense en attente ⏳");
+        return;
+      }
+      throw err;
+    }
   }
 
   async handleDeleteExpense(expense) {
     if (this.isDemoMode) {
       demoStore.deleteExpense(expense.id);
-    } else {
+      await this.refreshActiveGroup({ silent: true });
+      this.toast("Supprimé ✓");
+      return;
+    }
+    try {
+      if (String(expense.id).startsWith("offline-")) {
+        enqueueOperation({
+          groupId: this.activeGroupId,
+          type: "expense_delete",
+          payload: { expenseId: expense.id },
+        });
+        this.applyOfflineOptimisticUpdate();
+        this.toast("Supprimé ✓");
+        return;
+      }
       await sbApi.deleteExpense(expense.id, expense.version);
       if (expense.receipt_path) {
         sbApi.deleteReceiptFile(expense.receipt_path).catch(() => {});
       }
+      await this.refreshActiveGroup({ silent: true });
+      this.toast("Supprimé ✓");
+    } catch (err) {
+      if (isNetworkError(err)) {
+        enqueueOperation({
+          groupId: this.activeGroupId,
+          type: "expense_delete",
+          payload: { expenseId: expense.id, expectedVersion: expense.version ?? null },
+        });
+        this.applyOfflineOptimisticUpdate();
+        this.toast("Hors ligne — suppression en attente ⏳");
+        return;
+      }
+      throw err;
     }
-    await this.refreshActiveGroup({ silent: true });
-    this.toast("Supprimé ✓");
   }
 
   async handleCreateSettlement(payload) {
     if (this.isDemoMode) {
       demoStore.createSettlement(payload);
-    } else {
-      await sbApi.createSettlement(payload);
+      await this.refreshActiveGroup({ silent: true });
+      this.toast("Virement enregistré ✓");
+      return;
     }
-    await this.refreshActiveGroup({ silent: true });
-    this.toast("Remboursement validé ✓");
+    try {
+      await sbApi.createSettlement(payload);
+      await this.refreshActiveGroup({ silent: true });
+      this.toast("Virement enregistré ✓");
+    } catch (err) {
+      if (isNetworkError(err)) {
+        enqueueOperation({
+          groupId: this.activeGroupId,
+          type: "settlement_create",
+          payload,
+        });
+        this.applyOfflineOptimisticUpdate();
+        this.toast("Hors ligne — virement en attente ⏳");
+        return;
+      }
+      throw err;
+    }
   }
 
   async handleDeleteSettlement(settlementId) {
-    if (!confirm("Annuler ce remboursement ?")) return;
+    if (!confirm("Annuler ce virement ?")) return;
     try {
-      if (this.isDemoMode) demoStore.deleteSettlement(settlementId);
-      else await sbApi.deleteSettlement(settlementId);
+      if (this.isDemoMode) {
+        demoStore.deleteSettlement(settlementId);
+      } else if (String(settlementId).startsWith("offline-")) {
+        enqueueOperation({
+          groupId: this.activeGroupId,
+          type: "settlement_delete",
+          payload: { settlementId },
+        });
+        this.applyOfflineOptimisticUpdate();
+        this.toast("Annulé ✓");
+        return;
+      } else {
+        await sbApi.deleteSettlement(settlementId);
+      }
       await this.refreshActiveGroup({ silent: true });
       this.toast("Annulé ✓");
     } catch (err) {
+      if (isNetworkError(err)) {
+        enqueueOperation({
+          groupId: this.activeGroupId,
+          type: "settlement_delete",
+          payload: { settlementId },
+        });
+        this.applyOfflineOptimisticUpdate();
+        this.toast("Hors ligne — annulation en attente ⏳");
+        return;
+      }
       this.toast(formatErrorMessage(err), true);
     }
   }
 
   async handleSaveCategory(cat) {
-    if (this.isDemoMode) demoStore.saveCategory(this.activeGroupId, cat);
-    else await sbApi.saveCategory(this.activeGroupId, cat);
-    await this.refreshActiveGroup({ silent: true });
-    this.toast("Catégorie enregistrée ✓");
+    if (this.isDemoMode) {
+      demoStore.saveCategory(this.activeGroupId, cat);
+      await this.refreshActiveGroup({ silent: true });
+      this.toast("Catégorie enregistrée ✓");
+      return;
+    }
+    try {
+      await sbApi.saveCategory(this.activeGroupId, cat);
+      await this.refreshActiveGroup({ silent: true });
+      this.toast("Catégorie enregistrée ✓");
+    } catch (err) {
+      if (isNetworkError(err)) {
+        enqueueOperation({
+          groupId: this.activeGroupId,
+          type: "category_save",
+          payload: { cat },
+        });
+        this.applyOfflineOptimisticUpdate();
+        this.toast("Hors ligne — catégorie en attente ⏳");
+        return;
+      }
+      throw err;
+    }
   }
 
   async handleDeleteCategory(cat) {
-    if (this.isDemoMode) demoStore.deleteCategory(this.activeGroupId, cat);
-    else await sbApi.deleteCategory(this.activeGroupId, cat);
-    await this.refreshActiveGroup({ silent: true });
-    this.toast("Supprimée ✓");
+    if (this.isDemoMode) {
+      demoStore.deleteCategory(this.activeGroupId, cat);
+      await this.refreshActiveGroup({ silent: true });
+      this.toast("Supprimée ✓");
+      return;
+    }
+    try {
+      if (String(cat.id).startsWith("offline-")) {
+        enqueueOperation({
+          groupId: this.activeGroupId,
+          type: "category_delete",
+          payload: { cat },
+        });
+        this.applyOfflineOptimisticUpdate();
+        this.toast("Supprimée ✓");
+        return;
+      }
+      await sbApi.deleteCategory(this.activeGroupId, cat);
+      await this.refreshActiveGroup({ silent: true });
+      this.toast("Supprimée ✓");
+    } catch (err) {
+      if (isNetworkError(err)) {
+        enqueueOperation({
+          groupId: this.activeGroupId,
+          type: "category_delete",
+          payload: { cat },
+        });
+        this.applyOfflineOptimisticUpdate();
+        this.toast("Hors ligne — suppression en attente ⏳");
+        return;
+      }
+      throw err;
+    }
+  }
+
+  async handleApplyStarterTemplate() {
+    if (!this.canWrite()) return;
+    const existingNames = new Set(
+      this.data.categories.map((c) => (c.short_label || c.label || "").toLowerCase())
+    );
+    const toAdd = STARTER_BUDGET_TEMPLATE.filter(
+      (t) => !existingNames.has(t.short_label.toLowerCase())
+    );
+    if (!toAdd.length) {
+      this.toast("Les catégories de base sont déjà présentes");
+      return;
+    }
+    try {
+      for (const item of toAdd) {
+        if (this.isDemoMode) demoStore.saveCategory(this.activeGroupId, item);
+        else await sbApi.saveCategory(this.activeGroupId, item);
+      }
+      // Si aucun budget max n'est encore défini, propose le total du template
+      if (!this.data.group.global_budget_cents) {
+        const sum = STARTER_BUDGET_TEMPLATE.reduce((s, c) => s + c.budget_cents, 0);
+        await this.handleUpdateGlobalBudget(sum);
+      } else {
+        await this.refreshActiveGroup({ silent: true });
+      }
+      haptic(14);
+      this.toast(`${toAdd.length} catégorie(s) ajoutée(s) ✓`);
+    } catch (err) {
+      this.toast(formatErrorMessage(err), true);
+    }
   }
 
   async handleSaveRecurring(rule) {
@@ -856,25 +1255,49 @@ class LifeApp {
   }
 
   async handleUpdateMemberProfile(member, { displayName, color, initialGrantCents, role }) {
+    const roleChanged = Boolean(role && role !== member.role);
     if (this.isDemoMode) {
       demoStore.updateMemberProfile(this.activeGroupId, member.id, {
         displayName,
         color,
         initialGrantCents,
       });
-      if (role && role !== member.role) demoStore.updateMemberRole(member.id, role);
-    } else {
+      if (roleChanged) demoStore.updateMemberRole(member.id, role);
+      await this.refreshActiveGroup({ silent: true });
+      this.toast("Profil mis à jour ✓");
+      return;
+    }
+    try {
       await sbApi.updateMemberProfile(this.activeGroupId, member.id, {
         displayName,
         color,
         initialGrantCents,
       });
-      if (this.isAdmin() && role && role !== member.role) {
+      if (this.isAdmin() && roleChanged) {
         await sbApi.updateMemberRole(member.id, role);
       }
+      await this.refreshActiveGroup({ silent: true });
+      this.toast("Profil mis à jour ✓");
+    } catch (err) {
+      if (isNetworkError(err)) {
+        enqueueOperation({
+          groupId: this.activeGroupId,
+          type: "member_profile",
+          payload: {
+            memberId: member.id,
+            displayName,
+            color,
+            initialGrantCents,
+            role,
+            roleChanged,
+          },
+        });
+        this.applyOfflineOptimisticUpdate();
+        this.toast("Hors ligne — profil en attente ⏳");
+        return;
+      }
+      throw err;
     }
-    await this.refreshActiveGroup({ silent: true });
-    this.toast("Profil mis à jour ✓");
   }
 
   async handleRemoveMember(member) {
@@ -885,6 +1308,9 @@ class LifeApp {
   }
 
   async uploadReceipt(file) {
+    if (navigator.onLine === false) {
+      throw new Error("Connexion requise pour envoyer une photo justificative.");
+    }
     return sbApi.uploadReceipt(this.activeGroupId, file);
   }
 
@@ -893,7 +1319,7 @@ class LifeApp {
   }
 
   // ==========================================================================
-  // NAVIGATION & RENDU
+  // NAVIGATION & RENDU (ISOLÉ PAR VUE)
   // ==========================================================================
 
   switchTab(tabId) {
@@ -918,6 +1344,8 @@ class LifeApp {
     document.getElementById("mobileFabAddBtn").classList.toggle("hidden", !canWrite);
     document.getElementById("homeAddExpBtn").classList.toggle("hidden", !canWrite);
 
+    this.updatePendingBadge();
+
     if (!hasGroup) {
       document.getElementById("topbarGroupName").textContent = "Life";
       return;
@@ -925,11 +1353,21 @@ class LifeApp {
 
     document.getElementById("topbarGroupName").textContent = this.data.group.name;
 
-    this.renderHome();
-    this.renderExpenses();
-    this.renderSettlements();
-    this.renderBudgets();
-    this.renderGroup();
+    // Chaque vue est rendue indépendamment pour qu'une anomalie isolée ne bloque jamais les autres
+    const renderers = [
+      () => this.renderHome(),
+      () => this.renderExpenses(),
+      () => this.renderSettlements(),
+      () => this.renderBudgets(),
+      () => this.renderGroup(),
+    ];
+    for (const fn of renderers) {
+      try {
+        fn();
+      } catch (err) {
+        console.error("[Life render error]", err);
+      }
+    }
   }
 
   renderExpenseCardHtml(exp, memberById, catById, splitsByExp) {
@@ -957,6 +1395,7 @@ class LifeApp {
         <div class="exp-main">
           <div class="exp-title">
             <span class="exp-title-text">${escapeHtml(exp.title)}</span>
+            ${exp._pending ? `<span title="En attente de synchro">⏳</span>` : ""}
             ${exp.receipt_path ? `<span title="Justificatif">📎</span>` : ""}
           </div>
           <div class="exp-meta">
@@ -1004,9 +1443,8 @@ class LifeApp {
       0
     );
 
-    // 1. Carte Héro Solde (Tricount + Done!)
     let headline = `<span class="pos">À l'équilibre ✓</span>`;
-    let subline = `Total dépensé : ${this.fmtAmount(totalSpentCents)}`;
+    let subline = `Total : ${this.fmtAmount(totalSpentCents)}`;
     let actionBtn = "";
 
     if (transfers.length > 0) {
@@ -1016,8 +1454,8 @@ class LifeApp {
       )}</span> à ${escapeHtml(top.toName)}`;
       subline =
         transfers.length > 1
-          ? `+${transfers.length - 1} autre virement • Total : ${this.fmtAmount(totalSpentCents)}`
-          : `Total dépensé : ${this.fmtAmount(totalSpentCents)}`;
+          ? `+${transfers.length - 1} autre • Total : ${this.fmtAmount(totalSpentCents)}`
+          : `Total : ${this.fmtAmount(totalSpentCents)}`;
       actionBtn = `<button type="button" class="btn btn-sm" id="homeSettleLink">Solder →</button>`;
     }
 
@@ -1056,7 +1494,7 @@ class LifeApp {
       });
     });
 
-    // 2. Carte Budget global
+    // Carte Budget global
     const gb = computeGlobalBudgetStatus(group.global_budget_cents, totalSpentCents);
     const barColor =
       gb.status === "over"
@@ -1073,7 +1511,7 @@ class LifeApp {
           : `<span class="pos">${escapeHtml(this.fmtAmount(gb.remainingCents))} restants</span>`;
       gbCard.innerHTML = `
         <div class="card-header" style="margin-bottom:4px">
-          <h2 class="card-title">💰 Budget global</h2>
+          <h2 class="card-title">💰 Budget max</h2>
           <span class="badge ${
             gb.status === "over"
               ? "badge-over"
@@ -1096,8 +1534,8 @@ class LifeApp {
       gbCard.innerHTML = `
         <div class="card-header" style="margin-bottom:0">
           <div>
-            <h2 class="card-title">💰 Budget global</h2>
-            <div class="card-sub">Définir un plafond total</div>
+            <h2 class="card-title">💰 Budget max</h2>
+            <div class="card-sub">Définir un plafond global</div>
           </div>
           <span class="btn btn-sm">Définir</span>
         </div>
@@ -1108,7 +1546,7 @@ class LifeApp {
       else this.switchTab("budgets");
     };
 
-    // 3. Aperçu des 3 dernières dépenses
+    // Aperçu des 3 dernières dépenses
     const recent = [...expenses]
       .sort(
         (a, b) =>
@@ -1143,7 +1581,7 @@ class LifeApp {
       splitsByExp.get(s.expense_id).push(s);
     }
 
-    // --- FILTRE 1 : PERSONNE(S) (multi-sélection indépendante) ---
+    // FILTRE 1 : PERSONNE(S) (multi-sélection indépendante)
     const allMembersActive = this.selectedMemberIds.size === 0;
     const memBar = document.getElementById("memberFilterBar");
     memBar.innerHTML = [
@@ -1167,22 +1605,16 @@ class LifeApp {
         const val = btn.dataset.mfilter;
         if (val === "all") {
           this.selectedMemberIds.clear();
+        } else if (this.selectedMemberIds.has(val)) {
+          this.selectedMemberIds.delete(val);
         } else {
-          if (this.selectedMemberIds.has(val)) {
-            this.selectedMemberIds.delete(val);
-          } else {
-            this.selectedMemberIds.add(val);
-          }
-          // Si tous les membres sont cochés individuellement, on reste sur la sélection claire (équivalent à tous)
-          if (this.selectedMemberIds.size === members.length && members.length > 1) {
-            // Laisse les deux cochés visuellement pour que "Simon + Jade" soit explicite !
-          }
+          this.selectedMemberIds.add(val);
         }
         this.renderExpenses();
       });
     });
 
-    // --- FILTRE 2 : CATÉGORIE (totalement indépendant) ---
+    // FILTRE 2 : CATÉGORIE (indépendant)
     const catBar = document.getElementById("categoryFilterBar");
     catBar.innerHTML = [
       `<button type="button" class="chip ${
@@ -1208,7 +1640,7 @@ class LifeApp {
       });
     });
 
-    // Application des 2 filtres combinés + recherche + tri
+    // Application des 2 filtres combinés + recherche + tri (BUG CORRIGÉ : categoryById: catById)
     const { items, subtotalCents } = filterExpenses({
       expenses,
       selectedMemberIds: Array.from(this.selectedMemberIds),
@@ -1216,7 +1648,7 @@ class LifeApp {
       searchQuery: this.expenseSearch,
       sortBy: this.expenseSort,
       memberById,
-      categoryById,
+      categoryById: catById,
     });
 
     const hasActiveFilter =
@@ -1256,29 +1688,59 @@ class LifeApp {
 
     document.getElementById("openManualSettlementBtn").classList.toggle("hidden", !canWrite);
 
+    // 1. Situation de chacun
+    document.getElementById("settlementBalancesList").innerHTML = balances
+      .map((b) => {
+        const statusText =
+          b.netCents > 0
+            ? `<span class="pos num">+${escapeHtml(this.fmtAmount(b.netCents))}</span><div class="card-sub">à recevoir</div>`
+            : b.netCents < 0
+            ? `<span class="neg num">${escapeHtml(this.fmtAmount(b.netCents))}</span><div class="card-sub">à payer</div>`
+            : `<span class="pos">OK ✓</span><div class="card-sub">équilibré</div>`;
+        return `
+        <div class="transfer-card">
+          <div class="member-ident">
+            <span class="avatar-dot" style="background:${escapeHtml(b.color)}"></span>
+            <div>
+              <div class="member-name">${escapeHtml(b.displayName)}</div>
+              <div class="card-sub num">Payé ${escapeHtml(this.fmtAmount(b.paidExpensesCents, { compact: true }))}</div>
+            </div>
+          </div>
+          <div style="text-align:right;font-weight:800">${statusText}</div>
+        </div>`;
+      })
+      .join("");
+
+    // 2. Plan d'action direct
     const sugEl = document.getElementById("suggestedTransfersList");
     if (!transfers.length) {
-      sugEl.innerHTML = `<div class="empty-state pos">Tout est soldé ✓</div>`;
+      sugEl.innerHTML = `<div class="empty-state pos">Tout le monde est à l'équilibre ✓</div>`;
     } else {
       sugEl.innerHTML = transfers
-        .map(
-          (t, idx) => `
-        <div class="transfer-card">
-          <div class="transfer-route">
-            <strong>${escapeHtml(t.fromName)}</strong>
-            <span style="color:var(--muted)">→</span>
-            <strong>${escapeHtml(t.toName)}</strong>
-          </div>
-          <div class="btn-row" style="align-items:center">
-            <span class="transfer-amount num">${escapeHtml(this.fmtAmount(t.amountCents))}</span>
+        .map((t, idx) => {
+          const fromM = memberById.get(t.fromMemberId);
+          const toM = memberById.get(t.toMemberId);
+          return `
+          <div class="transfer-card">
+            <div>
+              <div class="transfer-route">
+                <span class="avatar-dot" style="background:${escapeHtml(fromM?.color || "#6ea8fe")}"></span>
+                <strong>${escapeHtml(t.fromName)}</strong>
+                <span style="color:var(--muted)">vire à</span>
+                <span class="avatar-dot" style="background:${escapeHtml(toM?.color || "#34d399")}"></span>
+                <strong>${escapeHtml(t.toName)}</strong>
+              </div>
+              <div class="transfer-amount num" style="margin-top:4px">${escapeHtml(
+                this.fmtAmount(t.amountCents)
+              )}</div>
+            </div>
             ${
               canWrite
-                ? `<button type="button" class="btn btn-success btn-sm" data-settle-idx="${idx}">Fait ✓</button>`
+                ? `<button type="button" class="btn btn-success btn-sm" data-settle-idx="${idx}">Marquer payé ✓</button>`
                 : ""
             }
-          </div>
-        </div>`
-        )
+          </div>`;
+        })
         .join("");
 
       sugEl.querySelectorAll("[data-settle-idx]").forEach((btn) => {
@@ -1289,22 +1751,24 @@ class LifeApp {
       });
     }
 
+    // 3. Historique des virements enregistrés
     document.getElementById("settlementsCount").textContent = String(settlements.length);
     const histEl = document.getElementById("settlementsHistoryList");
     if (!settlements.length) {
-      histEl.innerHTML = `<div class="empty-state">Aucun virement validé</div>`;
+      histEl.innerHTML = `<div class="empty-state">Aucun virement enregistré</div>`;
     } else {
       histEl.innerHTML = settlements
         .map((st) => {
-          const from = memberById.get(st.from_member_id)?.display_name || "?";
-          const to = memberById.get(st.to_member_id)?.display_name || "?";
+          const from = memberById.get(st.from_member_id);
+          const to = memberById.get(st.to_member_id);
           return `
           <div class="transfer-card">
             <div>
               <div class="transfer-route">
-                <span>${escapeHtml(from)}</span>
+                <span>${escapeHtml(from?.display_name || "?")}</span>
                 <span class="pos">→</span>
-                <span>${escapeHtml(to)}</span>
+                <span>${escapeHtml(to?.display_name || "?")}</span>
+                ${st._pending ? `<span title="En attente de synchro">⏳</span>` : ""}
               </div>
               <div class="card-sub">${escapeHtml(formatDateFR(st.settlement_date))}${
             st.note ? " • " + escapeHtml(st.note) : ""
@@ -1342,7 +1806,7 @@ class LifeApp {
       0
     );
 
-    // 1. Section Budget Général
+    // 1. Budget max global
     const gb = computeGlobalBudgetStatus(group.global_budget_cents, totalSpentCents);
     const barColor =
       gb.status === "over"
@@ -1353,7 +1817,7 @@ class LifeApp {
 
     document.getElementById("budgetGlobalSection").innerHTML = `
       <div class="card-header">
-        <h2 class="card-title">💰 Budget général</h2>
+        <h2 class="card-title">💰 Budget max</h2>
         ${
           canWrite
             ? `<button type="button" class="btn btn-sm" id="editGlobalBudgetBtn">${
@@ -1389,7 +1853,7 @@ class LifeApp {
               <span>Plafond : ${escapeHtml(this.fmtAmount(gb.capCents, { compact: true }))}</span>
             </div>
           `
-          : `<div class="card-sub">Aucun plafond défini — dépensé : <strong class="num">${escapeHtml(
+          : `<div class="card-sub">Aucun plafond global — dépensé : <strong class="num">${escapeHtml(
               this.fmtAmount(totalSpentCents)
             )}</strong></div>`
       }
@@ -1399,8 +1863,68 @@ class LifeApp {
       .getElementById("editGlobalBudgetBtn")
       ?.addEventListener("click", () => openGlobalBudgetModal(this));
 
-    // 2. Catégories
+    // 2. Bourses / cagnottes (CHF / EUR)
+    const totalGrantsCents = members.reduce(
+      (s, m) => s + Math.trunc(Number(m.initial_grant_cents) || 0),
+      0
+    );
+    const grantsGapCents = gb.capCents > 0 ? totalGrantsCents - gb.capCents : null;
+    const myUid = this.session?.user?.id;
+
+    document.getElementById("budgetGrantsSection").innerHTML = `
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">🎓 Bourses</h2>
+          <div class="card-sub num">
+            Total : <strong>${escapeHtml(this.fmtAmount(totalGrantsCents, { compact: true }))}</strong>${
+      grantsGapCents !== null
+        ? ` • Écart vs budget max : <strong class="${grantsGapCents >= 0 ? "pos" : "neg"}">${escapeHtml(
+            this.fmtAmount(grantsGapCents, { showSign: true, compact: true })
+          )}</strong>`
+        : ""
+    }
+          </div>
+        </div>
+      </div>
+      <div class="transfer-list">
+        ${members
+          .map((m) => {
+            const canEditM = this.isAdmin() || this.isDemoMode || m.user_id === myUid || (!m.user_id && canWrite);
+            return `
+            <div class="transfer-card">
+              <div class="member-ident">
+                <span class="avatar-dot" style="background:${escapeHtml(m.color)}"></span>
+                <span class="member-name">${escapeHtml(m.display_name)}</span>
+              </div>
+              <div class="btn-row" style="align-items:center">
+                <strong class="num">${escapeHtml(
+                  this.fmtAmount(m.initial_grant_cents || 0, { compact: true })
+                )}</strong>
+                ${
+                  canEditM
+                    ? `<button type="button" class="btn btn-sm" data-budget-edit-member="${escapeHtml(
+                        m.id
+                      )}">Modifier</button>`
+                    : ""
+                }
+              </div>
+            </div>`;
+          })
+          .join("")}
+      </div>
+    `;
+
+    document.querySelectorAll("[data-budget-edit-member]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const m = members.find((x) => x.id === btn.dataset.budgetEditMember);
+        if (m) openMemberProfileModal(this, m);
+      });
+    });
+
+    // 3. Catégories
+    document.getElementById("budgetsCatCount").textContent = String(budgets.length);
     document.getElementById("addCategoryBtn").classList.toggle("hidden", !canWrite);
+    document.getElementById("applyStarterTemplateBtn").classList.toggle("hidden", !canWrite);
     document.getElementById("addRecurringBtn").classList.toggle("hidden", !canWrite);
     document.getElementById("generateDueBtn").classList.toggle("hidden", !canWrite);
 
@@ -1420,6 +1944,7 @@ class LifeApp {
                 <div class="cat-label-wrap">
                   <span class="swatch" style="background:${escapeHtml(c.color)}"></span>
                   <span>${escapeHtml(c.label)}</span>
+                  ${c._pending ? `<span title="En attente de synchro">⏳</span>` : ""}
                 </div>
                 <div class="btn-row" style="align-items:center">
                   <span class="num" style="font-size:0.86rem">
@@ -1448,7 +1973,7 @@ class LifeApp {
                   : ""
               }
               <div class="cat-foot">
-                <span>${c.budgetCents > 0 ? `${c.pctRaw}%` : "Libre"}</span>
+                <span>${c.budgetCents > 0 ? `${c.pctRaw}%` : "Sans plafond"}</span>
                 ${
                   c.budgetCents > 0
                     ? `<span class="num ${c.remainingCents < 0 ? "neg" : ""}">${
@@ -1462,7 +1987,7 @@ class LifeApp {
             </div>`;
           })
           .join("")
-      : `<div class="empty-state">Aucune catégorie</div>`;
+      : `<div class="empty-state">Aucune catégorie — appuie sur « Template » ou « + Catégorie ».</div>`;
 
     catEl.querySelectorAll("[data-edit-cat]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -1471,7 +1996,7 @@ class LifeApp {
       });
     });
 
-    // 3. Récurrents
+    // 4. Récurrents
     const recEl = document.getElementById("recurringList");
     const totalDue = recurring.reduce((s, r) => s + getDueOccurrences(r).length, 0);
     document.getElementById("generateDueBtn").textContent =
@@ -1526,6 +2051,7 @@ class LifeApp {
     const { group, members, auditLogs } = this.data;
     const isAdmin = this.isAdmin();
     const myRole = this.getMyRole();
+    const me = this.getMyMember();
 
     document.getElementById("groupInviteCode").textContent = group.invite_code || "--------";
     document.getElementById("myRoleBadge").textContent = ROLE_LABELS[myRole] || myRole;
@@ -1541,11 +2067,55 @@ class LifeApp {
       ? "Mode démo local"
       : `${this.session?.user?.email || ""}`;
 
+    // Formulaire rapide "Mon compte" (pseudo + couleur)
+    const quickForm = document.getElementById("myProfileQuickForm");
+    if (me) {
+      quickForm.classList.remove("hidden");
+      document.getElementById("myQuickPseudo").value = me.display_name || "";
+      this.myQuickSelectedColor = me.color || "#6ea8fe";
+      const palEl = document.getElementById("myQuickColorPalette");
+      palEl.innerHTML = [
+        ...MEMBER_COLORS.slice(0, 8).map(
+          (hex) =>
+            `<button type="button" class="color-dot-btn ${
+              this.myQuickSelectedColor === hex ? "active" : ""
+            }" data-qcolor="${hex}" style="background:${hex}" aria-label="Couleur ${hex}"></button>`
+        ),
+        `<input type="color" class="color-native-input" id="myQuickColorNative" value="${escapeHtml(
+          this.myQuickSelectedColor
+        )}" title="Autre couleur" />`,
+      ].join("");
+
+      const syncQColor = () => {
+        palEl.querySelectorAll("[data-qcolor]").forEach((b) => {
+          b.classList.toggle("active", b.dataset.qcolor === this.myQuickSelectedColor);
+        });
+      };
+
+      palEl.querySelectorAll("[data-qcolor]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          haptic(8);
+          this.myQuickSelectedColor = btn.dataset.qcolor;
+          const nat = document.getElementById("myQuickColorNative");
+          if (nat) nat.value = this.myQuickSelectedColor;
+          syncQColor();
+        });
+      });
+
+      document.getElementById("myQuickColorNative")?.addEventListener("input", (e) => {
+        this.myQuickSelectedColor = e.target.value;
+        syncQColor();
+      });
+    } else {
+      quickForm.classList.add("hidden");
+    }
+
+    // Membres & rôles (édition complète pseudo + couleur + bourse CHF/EUR + rôle)
     const memEl = document.getElementById("membersManageList");
     memEl.innerHTML = members
       .map((m) => {
         const isMe = !this.isDemoMode && m.user_id === this.session?.user?.id;
-        const canEdit = isAdmin || isMe || this.isDemoMode;
+        const canEdit = isAdmin || isMe || this.isDemoMode || (!m.user_id && this.canWrite());
         return `
         <div class="transfer-card">
           <div class="member-ident">

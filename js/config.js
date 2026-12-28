@@ -61,6 +61,14 @@ export const SPLIT_MODE_LABELS = {
 
 export const QUICK_CURRENCIES = ["CHF", "EUR"];
 
+export const STARTER_BUDGET_TEMPLATE = [
+  { label: "Logement", short_label: "Logement", color: "#6ea8fe", budget_cents: 100000, hint: "Loyer, Airbnb" },
+  { label: "Courses & restos", short_label: "Courses", color: "#34d399", budget_cents: 40000, hint: "Supermarchés, repas" },
+  { label: "Transports", short_label: "Transport", color: "#fb7185", budget_cents: 15000, hint: "Train, métro" },
+  { label: "Sorties", short_label: "Sorties", color: "#fbbf24", budget_cents: 20000, hint: "Bars, concerts, ciné" },
+  { label: "Divers", short_label: "Divers", color: "#a78bfa", budget_cents: 15000, hint: "Imprévus" },
+];
+
 export const FREQUENCY_LABELS = {
   weekly: "Hebdomadaire",
   monthly: "Mensuel",
