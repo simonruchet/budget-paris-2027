@@ -1,9 +1,9 @@
-const CACHE_NAME = "life-shell-v6";
+const CACHE_NAME = "life-shell-v7";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
   "./manifest.webmanifest",
-  "./css/styles.css?v=6",
+  "./css/styles.css?v=7",
   "./css/styles.css",
   "./js/config.js",
   "./js/finance.js",
@@ -13,7 +13,7 @@ const SHELL_ASSETS = [
   "./js/offline-queue.js",
   "./js/demo-store.js",
   "./js/modals.js",
-  "./js/app.js?v=6",
+  "./js/app.js?v=7",
   "./js/app.js",
   "./icons/icon.svg",
   "./icons/icon-192.png",

@@ -61,7 +61,7 @@ function renderColorPickerHtml(selectedColor, { allowAuto = false, idPrefix = "c
       }
       ${dots}
       <input type="color" class="color-native-input" id="${idPrefix}Custom" value="${escapeHtml(
-    selectedColor || "#6ea8fe"
+    selectedColor || "#0b827e"
   )}" title="Autre couleur" />
     </div>
   `;
@@ -719,7 +719,7 @@ export function openMemberProfileModal(app, member) {
 
       <div class="field">
         <label>Couleur</label>
-        ${renderColorPickerHtml(member.color || "#6ea8fe", { allowAuto: false, idPrefix: "mpColor" })}
+        ${renderColorPickerHtml(member.color || "#0b827e", { allowAuto: false, idPrefix: "mpColor" })}
       </div>
 
       <div class="field">
@@ -766,7 +766,7 @@ export function openMemberProfileModal(app, member) {
 
   openModal(member.display_name, html);
 
-  const getColor = bindColorPicker("mpColor", member.color || "#6ea8fe");
+  const getColor = bindColorPicker("mpColor", member.color || "#0b827e");
   const grantInput = document.getElementById("mpGrant");
   const grantHint = document.getElementById("mpGrantHint");
 
@@ -1310,7 +1310,7 @@ export function openCategoryModal(app, category = null) {
       </div>
       <div class="field">
         <label>Couleur</label>
-        ${renderColorPickerHtml(category?.color || "#6ea8fe", {
+        ${renderColorPickerHtml(category?.color || "#0b827e", {
           allowAuto: false,
           idPrefix: "catColor",
         })}
@@ -1348,7 +1348,7 @@ export function openCategoryModal(app, category = null) {
 
   openModal(isEdit ? "Catégorie" : "Nouvelle catégorie", html);
 
-  const getColor = bindColorPicker("catColor", category?.color || "#6ea8fe");
+  const getColor = bindColorPicker("catColor", category?.color || "#0b827e");
   const budgetInput = document.getElementById("catBudget");
 
   document.querySelectorAll("#catCurSwitch [data-ccur]").forEach((btn) => {
@@ -1388,7 +1388,7 @@ export function openCategoryModal(app, category = null) {
         id: category?.id || null,
         label: document.getElementById("catLabel").value.trim(),
         short_label: document.getElementById("catShort").value.trim(),
-        color: getColor() || "#6ea8fe",
+        color: getColor() || "#0b827e",
         budget_cents: baseCents,
         alert_threshold_pct: Math.min(
           100,

@@ -72,7 +72,7 @@ class LifeApp {
     this.activeGroupId = null;
     this.activeTab = "overview";
     this.isSyncing = false;
-    this.myQuickSelectedColor = "#6ea8fe";
+    this.myQuickSelectedColor = "#0b827e";
 
     // Filtres Dépenses strictement séparés
     this.selectedMemberIds = new Set(); // vide = tous les membres
@@ -1433,7 +1433,7 @@ class LifeApp {
     const cat = catById.get(exp.category_id);
     const payer = memberById.get(exp.payer_member_id);
     const expSplits = splitsByExp.get(exp.id) || [];
-    const accentColor = exp.color || cat?.color || "#8f9bb3";
+    const accentColor = exp.color || cat?.color || "#464b57";
 
     let splitTxt = SPLIT_MODE_LABELS[exp.split_mode] || "";
     if (exp.split_mode === "single" && expSplits[0]) {
@@ -1456,7 +1456,7 @@ class LifeApp {
             ${exp.receipt_path ? `<span title="Justificatif">📎</span>` : ""}
           </div>
           <div class="exp-meta">
-            <span class="avatar-dot" style="background:${escapeHtml(payer?.color || "#6ea8fe")}"></span>
+            <span class="avatar-dot" style="background:${escapeHtml(payer?.color || "#0b827e")}"></span>
             <span>${escapeHtml(payer?.display_name || "?")}</span>
             ${
               cat
@@ -1506,14 +1506,14 @@ class LifeApp {
 
     if (transfers.length > 0) {
       const top = transfers[0];
-      headline = `${escapeHtml(top.fromName)} doit <span class="num" style="color:var(--accent)">${escapeHtml(
+      headline = `${escapeHtml(top.fromName)} doit <span class="num" style="color:var(--dark-tiffany)">${escapeHtml(
         this.fmtAmount(top.amountCents)
       )}</span> à ${escapeHtml(top.toName)}`;
       subline =
         transfers.length > 1
           ? `+${transfers.length - 1} autre • Total : ${this.fmtAmount(totalSpentCents)}`
           : `Total : ${this.fmtAmount(totalSpentCents)}`;
-      actionBtn = `<button type="button" class="btn btn-sm" id="homeSettleLink">Solder →</button>`;
+      actionBtn = `<button type="button" class="btn btn-on-dark btn-sm" id="homeSettleLink">Solder →</button>`;
     }
 
     const memberPills = balances
@@ -1558,7 +1558,7 @@ class LifeApp {
         ? "var(--red)"
         : gb.status === "warn"
         ? "var(--amber)"
-        : "var(--green)";
+        : "var(--tiffany)";
 
     const gbCard = document.getElementById("homeGlobalBudgetCard");
     if (gb.capCents > 0) {
@@ -1781,10 +1781,10 @@ class LifeApp {
           <div class="transfer-card">
             <div>
               <div class="transfer-route">
-                <span class="avatar-dot" style="background:${escapeHtml(fromM?.color || "#6ea8fe")}"></span>
+                <span class="avatar-dot" style="background:${escapeHtml(fromM?.color || "#0b827e")}"></span>
                 <strong>${escapeHtml(t.fromName)}</strong>
-                <span style="color:var(--muted)">vire à</span>
-                <span class="avatar-dot" style="background:${escapeHtml(toM?.color || "#34d399")}"></span>
+                <span style="color:var(--dark-muted)">vire à</span>
+                <span class="avatar-dot" style="background:${escapeHtml(toM?.color || "#ca377d")}"></span>
                 <strong>${escapeHtml(t.toName)}</strong>
               </div>
               <div class="transfer-amount num" style="margin-top:4px">${escapeHtml(
@@ -1863,21 +1863,21 @@ class LifeApp {
       0
     );
 
-    // 1. Budget max global
+    // 1. Budget max global (carte clé sombre)
     const gb = computeGlobalBudgetStatus(group.global_budget_cents, totalSpentCents);
     const barColor =
       gb.status === "over"
-        ? "var(--red)"
+        ? "var(--dark-red)"
         : gb.status === "warn"
-        ? "var(--amber)"
-        : "var(--green)";
+        ? "var(--dark-amber)"
+        : "var(--dark-tiffany)";
 
     document.getElementById("budgetGlobalSection").innerHTML = `
       <div class="card-header">
         <h2 class="card-title">💰 Budget max</h2>
         ${
           canWrite
-            ? `<button type="button" class="btn btn-sm" id="editGlobalBudgetBtn">${
+            ? `<button type="button" class="btn btn-on-dark btn-sm" id="editGlobalBudgetBtn">${
                 gb.capCents > 0 ? "Modifier" : "Définir"
               }</button>`
             : ""
@@ -2067,7 +2067,7 @@ class LifeApp {
           const payer = memberById.get(r.payer_member_id)?.display_name || "?";
           const dueCount = getDueOccurrences(r).length;
           return `
-          <div class="exp-card" data-edit-rec="${escapeHtml(r.id)}" style="border-left-color:var(--accent)">
+          <div class="exp-card" data-edit-rec="${escapeHtml(r.id)}" style="border-left-color:var(--tiffany)">
             <div class="exp-main">
               <div class="exp-title">
                 <span>${escapeHtml(r.title)}</span>
@@ -2129,7 +2129,7 @@ class LifeApp {
     if (me) {
       quickForm.classList.remove("hidden");
       document.getElementById("myQuickPseudo").value = me.display_name || "";
-      this.myQuickSelectedColor = me.color || "#6ea8fe";
+      this.myQuickSelectedColor = me.color || "#0b827e";
       const palEl = document.getElementById("myQuickColorPalette");
       palEl.innerHTML = [
         ...MEMBER_COLORS.slice(0, 8).map(
