@@ -391,28 +391,28 @@ BEGIN
     v_uid,
     v_display,
     'admin',
-    '#6ea8fe',
+    '#2cc7c1',
     CASE WHEN p_preset = 'paris2027' THEN 470000 ELSE 0 END
   );
 
   IF p_preset = 'paris2027' THEN
     INSERT INTO public.group_members (group_id, user_id, display_name, role, color, initial_grant_cents)
-    VALUES (v_group.id, NULL, 'Jade', 'member', '#f472b6', 470000);
+    VALUES (v_group.id, NULL, 'Jade', 'member', '#ca377d', 470000);
 
     INSERT INTO public.categories (group_id, slug, label, short_label, color, budget_cents, alert_threshold_pct, hint, sort_order) VALUES
-      (v_group.id, 'logement', 'Logement (Rue de Chabrol)', 'Logement', '#6ea8fe', 558000, 85, '103 jours • 2''790 CHF / pers.', 1),
-      (v_group.id, 'nourriture', 'Nourriture & courses', 'Courses', '#34d399', 195000, 80, '~66 CHF / pers. / sem.', 2),
-      (v_group.id, 'sorties', 'Bars, concerts, ciné & sorties', 'Sorties', '#fbbf24', 125000, 80, '~42.50 CHF / pers. / sem.', 3),
-      (v_group.id, 'navigo', 'Métro / RER (Navigo)', 'Navigo', '#fb7185', 62600, 85, '~674 € (3× Mois + Avril + unités)', 4),
-      (v_group.id, 'train', 'Train Lausanne–Paris A/R', 'Train A/R', '#a78bfa', 39200, 85, '~420 € + 2 Cartes Avantage Jeune', 5),
-      (v_group.id, 'divers', 'Divers & imprévus', 'Imprévus', '#38bdf8', 60000, 80, '300 CHF / pers. de sécurité', 6);
+      (v_group.id, 'logement', 'Logement (Rue de Chabrol)', 'Logement', '#2cc7c1', 558000, 85, '103 jours • 2''790 CHF / pers.', 1),
+      (v_group.id, 'nourriture', 'Nourriture & courses', 'Courses', '#10b981', 195000, 80, '~66 CHF / pers. / sem.', 2),
+      (v_group.id, 'sorties', 'Bars, concerts, ciné & sorties', 'Sorties', '#f97316', 125000, 80, '~42.50 CHF / pers. / sem.', 3),
+      (v_group.id, 'navigo', 'Métro / RER (Navigo)', 'Navigo', '#ca377d', 62600, 85, '~674 € (3× Mois + Avril + unités)', 4),
+      (v_group.id, 'train', 'Train Lausanne–Paris A/R', 'Train A/R', '#8b5cf6', 39200, 85, '~420 € + 2 Cartes Avantage Jeune', 5),
+      (v_group.id, 'divers', 'Divers & imprévus', 'Imprévus', '#3b82f6', 60000, 80, '300 CHF / pers. de sécurité', 6);
   ELSE
     INSERT INTO public.categories (group_id, slug, label, short_label, color, budget_cents, alert_threshold_pct, hint, sort_order) VALUES
-      (v_group.id, 'logement', 'Logement', 'Logement', '#6ea8fe', 100000, 80, 'Loyer, Airbnb, hôtel', 1),
-      (v_group.id, 'nourriture', 'Courses & restos', 'Courses', '#34d399', 40000, 80, 'Supermarchés, repas', 2),
-      (v_group.id, 'transport', 'Transports', 'Transport', '#fb7185', 15000, 80, 'Train, métro, essence', 3),
-      (v_group.id, 'sorties', 'Sorties', 'Sorties', '#fbbf24', 20000, 80, 'Bars, concerts, ciné', 4),
-      (v_group.id, 'divers', 'Divers', 'Divers', '#a78bfa', 15000, 80, 'Imprévus partagés', 5);
+      (v_group.id, 'logement', 'Logement', 'Logement', '#2cc7c1', 100000, 80, 'Loyer, Airbnb, hôtel', 1),
+      (v_group.id, 'nourriture', 'Courses & restos', 'Courses', '#10b981', 40000, 80, 'Supermarchés, repas', 2),
+      (v_group.id, 'transport', 'Transports', 'Transport', '#ca377d', 15000, 80, 'Train, métro, essence', 3),
+      (v_group.id, 'sorties', 'Sorties', 'Sorties', '#f97316', 20000, 80, 'Bars, concerts, ciné', 4),
+      (v_group.id, 'divers', 'Divers', 'Divers', '#8b5cf6', 15000, 80, 'Imprévus partagés', 5);
   END IF;
 
   INSERT INTO public.audit_logs (group_id, actor_user_id, actor_name, entity_type, entity_id, action, summary, after_data)
@@ -447,7 +447,7 @@ DECLARE
   v_group public.groups;
   v_existing UUID;
   v_display TEXT;
-  v_palette TEXT[] := ARRAY['#f472b6', '#34d399', '#fbbf24', '#a78bfa', '#38bdf8', '#fb7185', '#f97316', '#2dd4bf'];
+  v_palette TEXT[] := ARRAY['#ca377d', '#2cc7c1', '#3b82f6', '#8b5cf6', '#f97316', '#10b981'];
   v_count INTEGER;
   v_color TEXT;
 BEGIN

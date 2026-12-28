@@ -2,5 +2,5 @@
   <rect width="512" height="512" rx="116" fill="#141414"/>
   <text x="234" y="336" text-anchor="middle" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="250" font-weight="700" letter-spacing="-10" fill="#ffffff">L</text>
   <circle cx="348" cy="306" r="24" fill="#ca377d"/>
-  <circle cx="348" cy="240" r="18" fill="#0b827e"/>
+  <circle cx="348" cy="240" r="18" fill="#2cc7c1"/>
 </svg>

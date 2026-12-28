@@ -20,47 +20,50 @@
   --dark-border: #323238;
   --dark-text: #ffffff;
   --dark-muted: #a3a3ad;
-  --dark-green: #3cd099;
-  --dark-amber: #f5bd4f;
-  --dark-red: #f4688a;
+  --dark-green: #2cc7c1;
+  --dark-amber: #fbbf24;
+  --dark-red: #f05ca2;
   --dark-tiffany: #2cc7c1;
-  --dark-rose: #eb5fa2;
+  --dark-rose: #f05ca2;
 
   /* Boutons principaux (inspirés de ref1.jpg) */
   --btn-primary-bg: #141414;
   --btn-primary-hover: #27272b;
   --btn-primary-text: #ffffff;
 
-  /* Palette chromatique harmonisée autour de #ca377d & Bleu Tiffany */
+  /* Palette globale unifiée : Turquoise vif (#2cc7c1) + Rose Jade (#ca377d) */
   --rose: #ca377d;
-  --rose-soft: #faebf3;
-  --rose-border: #ecc1d7;
-  --rose-text: #9e2460;
+  --rose-soft: #fdebf3;
+  --rose-border: #f0b6d1;
+  --rose-text: #b52b6d;
 
-  --tiffany: #0b827e;
-  --tiffany-soft: #e6f6f5;
-  --tiffany-border: #b3e1df;
-  --tiffany-text: #0a6e6b;
+  --tiffany-vivid: #2cc7c1;
+  --tiffany: #09837e;
+  --tiffany-soft: #e3f8f7;
+  --tiffany-border: #9fe5e2;
+  --tiffany-text: #097c77;
 
-  --accent: #0b827e;
-  --accent-soft: #e6f6f5;
-  --accent-border: #b3e1df;
+  --accent: #2cc7c1;
+  --accent-soft: #e3f8f7;
+  --accent-border: #9fe5e2;
 
-  --green: #126e4e;
-  --green-soft: #e6f6f0;
-  --green-border: #b6e3d2;
+  /* Sémantique unifiée sans vert foncé/terne ni brun */
+  --green: #09837e;
+  --green-soft: #e3f8f7;
+  --green-border: #9fe5e2;
 
-  --amber: #8a5300;
-  --amber-soft: #fdf3e1;
-  --amber-border: #f0d29c;
+  --amber-vivid: #f59e0b;
+  --amber: #b45309;
+  --amber-soft: #fef3c7;
+  --amber-border: #fcd34d;
 
-  --red: #b02348;
-  --red-soft: #fdebf0;
-  --red-border: #f2bccb;
+  --red: #ca377d;
+  --red-soft: #fdebf3;
+  --red-border: #f0b6d1;
 
-  --violet: #7a42a6;
-  --violet-soft: #f3ecfa;
-  --violet-border: #d7c0ec;
+  --violet: #7c3aed;
+  --violet-soft: #f3ecff;
+  --violet-border: #d8c2ff;
 
   /* Système unifié de border-radius */
   --radius-xl: 24px;
@@ -377,11 +380,11 @@ body.sheet-open {
 }
 
 .sync-dot-btn.live .status-dot {
-  background: var(--tiffany);
+  background: var(--tiffany-vivid);
 }
 
 .sync-dot-btn.syncing .status-dot {
-  background: var(--amber);
+  background: var(--amber-vivid);
 }
 
 .sync-dot-btn.offline .status-dot {
@@ -664,21 +667,21 @@ body.sheet-open {
 }
 
 .card-dark .badge-ok {
-  background: #17362b;
-  color: var(--dark-green);
-  border: 1px solid #235241;
+  background: #143635;
+  color: var(--dark-tiffany);
+  border: 1px solid #215755;
 }
 
 .card-dark .badge-warn {
-  background: #382a10;
+  background: #3a2b0d;
   color: var(--dark-amber);
-  border: 1px solid #594318;
+  border: 1px solid #5e4616;
 }
 
 .card-dark .badge-over {
-  background: #3d1824;
-  color: var(--dark-red);
-  border: 1px solid #632539;
+  background: #3b1729;
+  color: var(--dark-rose);
+  border: 1px solid #632444;
 }
 
 .card-dark .btn {
@@ -688,9 +691,9 @@ body.sheet-open {
 }
 
 .card-dark .btn-success {
-  background: var(--dark-green);
-  color: #0b1f17;
-  border-color: var(--dark-green);
+  background: var(--dark-tiffany);
+  color: #0a1b1a;
+  border-color: var(--dark-tiffany);
 }
 
 .btn-on-dark,
@@ -1068,6 +1071,44 @@ body.sheet-open {
   margin-top: 4px;
   font-size: 0.77rem;
   color: var(--muted);
+}
+
+.exp-cat-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+.group-row {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.group-row.active {
+  border-left-color: var(--tiffany-vivid);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+
+.group-row-main {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: none;
+  padding: 2px 0;
+  text-align: left;
+  cursor: pointer;
+  color: var(--text);
+  font-family: inherit;
 }
 
 .exp-right {

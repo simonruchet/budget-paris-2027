@@ -60,6 +60,15 @@ export function loadGroupSnapshot(groupId) {
   return all[groupId]?.data || null;
 }
 
+export function deleteGroupSnapshot(groupId) {
+  if (!groupId) return;
+  const all = safeReadJson(CACHE_KEY, {});
+  if (all[groupId]) {
+    delete all[groupId];
+    safeWriteJson(CACHE_KEY, all);
+  }
+}
+
 // ============================================================================
 // FILE D'ATTENTE HORS-LIGNE (OUTBOX PERSISTANTE)
 // ============================================================================

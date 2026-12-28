@@ -168,10 +168,12 @@ export async function updateGroupSettings(groupId, patch) {
     .from("groups")
     .update(patch)
     .eq("id", groupId)
-    .select()
-    .single();
+    .select();
   if (error) throw error;
-  return data;
+  if (!data || data.length === 0) {
+    throw new Error("FORBIDDEN: Seul un administrateur peut modifier ce groupe.");
+  }
+  return data[0];
 }
 
 export async function updateGroupGlobalBudget(groupId, globalBudgetCents) {
@@ -200,8 +202,35 @@ export async function updateGroupGlobalBudget(groupId, globalBudgetCents) {
 
 export async function deleteGroup(groupId) {
   const sb = getSupabaseClient();
-  const { error } = await sb.from("groups").delete().eq("id", groupId);
+  // 1. Nettoyage Storage des justificatifs liés au groupe (évite tout fichier orphelin)
+  try {
+    const { data: exps } = await sb
+      .from("expenses")
+      .select("receipt_path")
+      .eq("group_id", groupId)
+      .not("receipt_path", "is", null);
+    const paths = (exps || []).map((e) => e.receipt_path).filter(Boolean);
+    if (paths.length > 0) {
+      await sb.storage.from("receipts").remove(paths).catch(() => {});
+    }
+  } catch (_) {
+    // Non-bloquant si Storage inaccessible
+  }
+
+  // 2. Suppression réelle dans l'ordre des FK RESTRICT (évite erreur 23503 sur payer_member_id/member_id)
+  const childTables = ["expense_splits", "expenses", "settlements", "recurring_expenses"];
+  for (const tbl of childTables) {
+    const { error } = await sb.from(tbl).delete().eq("group_id", groupId);
+    if (error) throw error;
+  }
+
+  // 3. Suppression réelle du groupe (cascade sur categories, group_members, audit_logs)
+  const { data, error } = await sb.from("groups").delete().eq("id", groupId).select("id");
   if (error) throw error;
+  if (!data || data.length === 0) {
+    throw new Error("FORBIDDEN: Seul un administrateur peut supprimer ce groupe.");
+  }
+  return true;
 }
 
 export async function addVirtualMember(groupId, { displayName, role = "member", color, initialGrantCents = 0 }) {
@@ -448,7 +477,7 @@ export async function saveCategory(groupId, cat) {
       .update({
         label: cat.label.trim(),
         short_label: (cat.short_label || cat.label).trim().slice(0, 24),
-        color: cat.color || "#6ea8fe",
+        color: cat.color || "#2cc7c1",
         budget_cents: cat.budget_cents,
         alert_threshold_pct: cat.alert_threshold_pct || 80,
         hint: cat.hint || "",
@@ -469,7 +498,7 @@ export async function saveCategory(groupId, cat) {
         slug,
         label: cat.label.trim(),
         short_label: (cat.short_label || cat.label).trim().slice(0, 24),
-        color: cat.color || "#6ea8fe",
+        color: cat.color || "#2cc7c1",
         budget_cents: cat.budget_cents || 0,
         alert_threshold_pct: cat.alert_threshold_pct || 80,
         hint: cat.hint || "",

@@ -1,6 +1,7 @@
 import {
   CURRENCIES,
-  MEMBER_COLORS,
+  PROFILE_COLORS,
+  CATEGORY_COLORS,
   SPLIT_MODE_LABELS,
   FREQUENCY_LABELS,
   getSuggestedFxRate,
@@ -40,12 +41,15 @@ export function openModal(title, htmlContent, { fullMobile = false } = {}) {
   document.body.classList.add("sheet-open");
 }
 
-function renderColorPickerHtml(selectedColor, { allowAuto = false, idPrefix = "cp" } = {}) {
-  const dots = MEMBER_COLORS.slice(0, 8)
+function renderColorPickerHtml(
+  selectedColor,
+  { allowAuto = false, idPrefix = "cp", palette = PROFILE_COLORS } = {}
+) {
+  const dots = palette
     .map(
       (hex) =>
         `<button type="button" class="color-dot-btn ${
-          selectedColor === hex ? "active" : ""
+          selectedColor?.toLowerCase() === hex.toLowerCase() ? "active" : ""
         }" data-color-pick="${hex}" style="background:${hex}" aria-label="Couleur ${hex}"></button>`
     )
     .join("");
@@ -61,7 +65,7 @@ function renderColorPickerHtml(selectedColor, { allowAuto = false, idPrefix = "c
       }
       ${dots}
       <input type="color" class="color-native-input" id="${idPrefix}Custom" value="${escapeHtml(
-    selectedColor || "#0b827e"
+    selectedColor || "#2cc7c1"
   )}" title="Autre couleur" />
     </div>
   `;
@@ -298,7 +302,11 @@ export function openExpenseModal(app, existingExpense = null) {
             canWrite
               ? `<div class="field">
                   <label>Couleur</label>
-                  ${renderColorPickerHtml(selectedColor, { allowAuto: true, idPrefix: "expColor" })}
+                  ${renderColorPickerHtml(selectedColor, {
+                    allowAuto: true,
+                    idPrefix: "expColor",
+                    palette: CATEGORY_COLORS,
+                  })}
                 </div>`
               : ""
           }
@@ -719,7 +727,11 @@ export function openMemberProfileModal(app, member) {
 
       <div class="field">
         <label>Couleur</label>
-        ${renderColorPickerHtml(member.color || "#0b827e", { allowAuto: false, idPrefix: "mpColor" })}
+        ${renderColorPickerHtml(member.color || "#2cc7c1", {
+          allowAuto: false,
+          idPrefix: "mpColor",
+          palette: PROFILE_COLORS,
+        })}
       </div>
 
       <div class="field">
@@ -766,7 +778,7 @@ export function openMemberProfileModal(app, member) {
 
   openModal(member.display_name, html);
 
-  const getColor = bindColorPicker("mpColor", member.color || "#0b827e");
+  const getColor = bindColorPicker("mpColor", member.color || "#2cc7c1");
   const grantInput = document.getElementById("mpGrant");
   const grantHint = document.getElementById("mpGrantHint");
 
@@ -841,7 +853,7 @@ export function openMemberProfileModal(app, member) {
 export function openAddMemberModal(app) {
   const { group, members } = app.data;
   const baseCur = group.base_currency || "CHF";
-  const nextColor = MEMBER_COLORS[members.length % MEMBER_COLORS.length];
+  const nextColor = PROFILE_COLORS[members.length % PROFILE_COLORS.length];
   let grantCur = app.displayCurrency || baseCur;
 
   const html = `
@@ -853,7 +865,11 @@ export function openAddMemberModal(app) {
 
       <div class="field">
         <label>Couleur</label>
-        ${renderColorPickerHtml(nextColor, { allowAuto: false, idPrefix: "amColor" })}
+        ${renderColorPickerHtml(nextColor, {
+          allowAuto: false,
+          idPrefix: "amColor",
+          palette: PROFILE_COLORS,
+        })}
       </div>
 
       <div class="field">
@@ -999,7 +1015,7 @@ export function openGlobalBudgetModal(app) {
 }
 
 // ============================================================================
-// TIROIR : GROUPES (CHANGER / CRÉER / REJOINDRE)
+// TIROIR : GROUPES (CHANGER / ÉDITER / SUPPRIMER / CRÉER / REJOINDRE)
 // ============================================================================
 
 export function openGroupSwitcherModal(app, initialTab = "list") {
@@ -1010,22 +1026,21 @@ export function openGroupSwitcherModal(app, initialTab = "list") {
     ? groups
         .map(
           (g) => `
-        <button type="button" class="exp-card" data-select-group="${escapeHtml(
-          g.id
-        )}" style="width:100%;text-align:left;border-left-color:${
-            g.id === activeId ? "var(--accent)" : "var(--border)"
-          }">
-          <div class="exp-main">
-            <div class="exp-title">${escapeHtml(g.name)} ${
-            g.id === activeId ? `<span class="badge badge-accent">Actif</span>` : ""
-          }</div>
+        <div class="group-row ${g.id === activeId ? "active" : ""}">
+          <button type="button" class="group-row-main" data-select-group="${escapeHtml(g.id)}">
+            <div class="exp-title">
+              <span class="exp-title-text">${escapeHtml(g.name)}</span>
+              ${g.id === activeId ? `<span class="badge badge-accent">Actif</span>` : ""}
+            </div>
             <div class="exp-meta">
               <span>${escapeHtml(g.base_currency)}</span>
               <span>• ${escapeHtml(g.invite_code)}</span>
             </div>
-          </div>
-          <span>→</span>
-        </button>`
+          </button>
+          <button type="button" class="btn btn-sm" data-edit-group="${escapeHtml(
+            g.id
+          )}" aria-label="Éditer ${escapeHtml(g.name)}">Éditer</button>
+        </div>`
         )
         .join("")
     : `<div class="empty-state">Aucun groupe</div>`;
@@ -1048,20 +1063,11 @@ export function openGroupSwitcherModal(app, initialTab = "list") {
     <form id="gsCreateForm" class="form-stack ${initialTab === "create" ? "" : "hidden"}">
       <div class="field">
         <label for="gsName">Nom</label>
-        <input type="text" id="gsName" placeholder="Ex: Paris 2027, Coloc, Ski…" required />
+        <input type="text" id="gsName" placeholder="Ex. Paris, Voyage, Coloc" required />
       </div>
-      <div class="form-grid">
-        <div class="field">
-          <label for="gsCurrency">Devise de base</label>
-          <select id="gsCurrency">${curOpts}</select>
-        </div>
-        <div class="field">
-          <label for="gsPreset">Modèle</label>
-          <select id="gsPreset">
-            <option value="standard">Standard</option>
-            <option value="paris2027">Paris 2027 (Simon & Jade)</option>
-          </select>
-        </div>
+      <div class="field">
+        <label for="gsCurrency">Devise de base</label>
+        <select id="gsCurrency">${curOpts}</select>
       </div>
       <div class="field">
         <label for="gsCreatorName">Ton pseudo</label>
@@ -1107,19 +1113,19 @@ export function openGroupSwitcherModal(app, initialTab = "list") {
     });
   });
 
-  document.getElementById("gsPreset")?.addEventListener("change", (e) => {
-    if (e.target.value === "paris2027") {
-      const nameEl = document.getElementById("gsName");
-      if (!nameEl.value) nameEl.value = "Paris 2027 • Simon & Jade";
-      document.getElementById("gsCurrency").value = "CHF";
-    }
-  });
-
   document.querySelectorAll("[data-select-group]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       haptic(8);
       closeModal();
       await app.selectGroup(btn.dataset.selectGroup);
+    });
+  });
+
+  document.querySelectorAll("[data-edit-group]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      haptic(8);
+      const target = groups.find((g) => g.id === btn.dataset.editGroup);
+      if (target) openEditGroupModal(app, target);
     });
   });
 
@@ -1132,7 +1138,7 @@ export function openGroupSwitcherModal(app, initialTab = "list") {
         name: document.getElementById("gsName").value.trim(),
         description: "",
         baseCurrency: document.getElementById("gsCurrency").value,
-        preset: document.getElementById("gsPreset").value,
+        preset: "standard",
         creatorName: document.getElementById("gsCreatorName").value.trim(),
       });
       haptic(14);
@@ -1160,6 +1166,95 @@ export function openGroupSwitcherModal(app, initialTab = "list") {
       closeModal();
     } catch (err) {
       btn.disabled = false;
+      app.toast(formatErrorMessage(err), true);
+    }
+  });
+}
+
+export function openEditGroupModal(app, group) {
+  const curOpts = CURRENCIES.map(
+    (c) =>
+      `<option value="${c.code}" ${
+        c.code === (group.base_currency || "CHF") ? "selected" : ""
+      }>${c.code}</option>`
+  ).join("");
+
+  const html = `
+    <form id="editGroupForm" class="form-stack">
+      <div class="field">
+        <label for="egName">Nom du groupe</label>
+        <input type="text" id="egName" value="${escapeHtml(
+          group.name || ""
+        )}" placeholder="Ex. Paris, Voyage, Coloc" required maxlength="80" />
+      </div>
+
+      <div class="field">
+        <label for="egDesc">Lieu / note (optionnel)</label>
+        <input type="text" id="egDesc" value="${escapeHtml(
+          group.description || ""
+        )}" placeholder="Ex. Appartement, séjour…" maxlength="120" />
+      </div>
+
+      <div class="field">
+        <label for="egCurrency">Devise de base</label>
+        <select id="egCurrency">${curOpts}</select>
+        <span class="card-sub">Les nouveaux montants seront convertis vers cette devise.</span>
+      </div>
+
+      <div class="btn-row" style="margin-top:4px">
+        <button type="button" class="btn" id="egBackBtn">← Retour</button>
+        <button type="submit" class="btn btn-primary" style="flex:1" id="egSaveBtn">Enregistrer</button>
+      </div>
+
+      <div style="border-top:1px solid var(--border);padding-top:14px;margin-top:6px">
+        <button type="button" class="btn btn-danger btn-block" id="egDeleteBtn">
+          Supprimer ce groupe
+        </button>
+      </div>
+    </form>
+  `;
+
+  openModal("Modifier le groupe", html);
+
+  document.getElementById("egBackBtn")?.addEventListener("click", () => {
+    openGroupSwitcherModal(app, "list");
+  });
+
+  document.getElementById("editGroupForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const name = document.getElementById("egName").value.trim();
+    if (!name) return;
+    const btn = document.getElementById("egSaveBtn");
+    btn.disabled = true;
+    try {
+      await app.handleUpdateGroup(group.id, {
+        name,
+        description: document.getElementById("egDesc").value.trim(),
+        base_currency: document.getElementById("egCurrency").value,
+      });
+      haptic(12);
+      closeModal();
+    } catch (err) {
+      btn.disabled = false;
+      app.toast(formatErrorMessage(err), true);
+    }
+  });
+
+  document.getElementById("egDeleteBtn").addEventListener("click", async () => {
+    const ok = confirm(
+      `Supprimer définitivement « ${group.name} » ?\nToutes ses dépenses, catégories et virements seront supprimés.`
+    );
+    if (!ok) return;
+    const btn = document.getElementById("egDeleteBtn");
+    btn.disabled = true;
+    btn.textContent = "Suppression…";
+    try {
+      await app.handleDeleteGroup(group);
+      haptic(18);
+      closeModal();
+    } catch (err) {
+      btn.disabled = false;
+      btn.textContent = "Supprimer ce groupe";
       app.toast(formatErrorMessage(err), true);
     }
   });
@@ -1310,9 +1405,10 @@ export function openCategoryModal(app, category = null) {
       </div>
       <div class="field">
         <label>Couleur</label>
-        ${renderColorPickerHtml(category?.color || "#0b827e", {
+        ${renderColorPickerHtml(category?.color || "#2cc7c1", {
           allowAuto: false,
           idPrefix: "catColor",
+          palette: CATEGORY_COLORS,
         })}
       </div>
       <div class="field">
@@ -1348,7 +1444,7 @@ export function openCategoryModal(app, category = null) {
 
   openModal(isEdit ? "Catégorie" : "Nouvelle catégorie", html);
 
-  const getColor = bindColorPicker("catColor", category?.color || "#0b827e");
+  const getColor = bindColorPicker("catColor", category?.color || "#2cc7c1");
   const budgetInput = document.getElementById("catBudget");
 
   document.querySelectorAll("#catCurSwitch [data-ccur]").forEach((btn) => {
@@ -1388,7 +1484,7 @@ export function openCategoryModal(app, category = null) {
         id: category?.id || null,
         label: document.getElementById("catLabel").value.trim(),
         short_label: document.getElementById("catShort").value.trim(),
-        color: getColor() || "#0b827e",
+        color: getColor() || "#2cc7c1",
         budget_cents: baseCents,
         alert_threshold_pct: Math.min(
           100,

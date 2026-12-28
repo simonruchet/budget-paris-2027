@@ -32,17 +32,29 @@ export const DEFAULT_RATES_TO_CHF = {
   NOK: 0.08,
 };
 
-export const MEMBER_COLORS = [
-  "#0b827e", // Bleu Tiffany
-  "#ca377d", // Rose imposé
-  "#3b59b6", // Indigo ardoise
-  "#7a42a6", // Améthyste
-  "#c44536", // Corail profond
-  "#9e620a", // Ocre ambré
-  "#167d5b", // Émeraude
-  "#266a94", // Bleu pétrole
-  "#98285d", // Framboise
-  "#464b57", // Anthracite
+// Palette allégée et vive pour les profils (turquoise exact + rose #ca377d, zéro brun/doublon)
+export const PROFILE_COLORS = [
+  "#2cc7c1", // Turquoise vif
+  "#ca377d", // Rose Jade
+  "#3b82f6", // Bleu électrique
+  "#8b5cf6", // Violet vif
+  "#f97316", // Orange vif
+  "#10b981", // Menthe vive
+];
+
+// Alias rétro-compatible
+export const MEMBER_COLORS = PROFILE_COLORS;
+
+// Palette variée et vive réservée aux catégories (8 couleurs nettement distinctes)
+export const CATEGORY_COLORS = [
+  "#2cc7c1", // Turquoise
+  "#ca377d", // Rose
+  "#3b82f6", // Bleu électrique
+  "#8b5cf6", // Violet
+  "#10b981", // Émeraude vif
+  "#f97316", // Orange mandarine
+  "#ef4444", // Rouge corail
+  "#f59e0b", // Jaune solaire
 ];
 
 export const ROLE_LABELS = {
@@ -62,11 +74,11 @@ export const SPLIT_MODE_LABELS = {
 export const QUICK_CURRENCIES = ["CHF", "EUR"];
 
 export const STARTER_BUDGET_TEMPLATE = [
-  { label: "Logement", short_label: "Logement", color: "#0b827e", budget_cents: 100000, hint: "Loyer, Airbnb" },
-  { label: "Courses & restos", short_label: "Courses", color: "#167d5b", budget_cents: 40000, hint: "Supermarchés, repas" },
+  { label: "Logement", short_label: "Logement", color: "#2cc7c1", budget_cents: 100000, hint: "Loyer, Airbnb" },
+  { label: "Courses & restos", short_label: "Courses", color: "#10b981", budget_cents: 40000, hint: "Supermarchés, repas" },
   { label: "Transports", short_label: "Transport", color: "#ca377d", budget_cents: 15000, hint: "Train, métro" },
-  { label: "Sorties", short_label: "Sorties", color: "#9e620a", budget_cents: 20000, hint: "Bars, concerts, ciné" },
-  { label: "Divers", short_label: "Divers", color: "#7a42a6", budget_cents: 15000, hint: "Imprévus" },
+  { label: "Sorties", short_label: "Sorties", color: "#f97316", budget_cents: 20000, hint: "Bars, concerts, ciné" },
+  { label: "Divers", short_label: "Divers", color: "#8b5cf6", budget_cents: 15000, hint: "Imprévus" },
 ];
 
 export const FREQUENCY_LABELS = {

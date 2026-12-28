@@ -1,6 +1,6 @@
 import {
   LOCAL_PREFS_KEY,
-  MEMBER_COLORS,
+  PROFILE_COLORS,
   ROLE_LABELS,
   SPLIT_MODE_LABELS,
   FREQUENCY_LABELS,
@@ -38,6 +38,8 @@ import {
   isNetworkError,
   saveGroupSnapshot,
   loadGroupSnapshot,
+  deleteGroupSnapshot,
+  clearOutboxForGroup,
   getOutbox,
   enqueueOperation,
   applyOutboxToSnapshot,
@@ -72,7 +74,7 @@ class LifeApp {
     this.activeGroupId = null;
     this.activeTab = "overview";
     this.isSyncing = false;
-    this.myQuickSelectedColor = "#0b827e";
+    this.myQuickSelectedColor = "#2cc7c1";
 
     // Filtres Dépenses strictement séparés
     this.selectedMemberIds = new Set(); // vide = tous les membres
@@ -945,6 +947,55 @@ class LifeApp {
     this.toast(`« ${group.name} » créé ✓`);
   }
 
+  async handleUpdateGroup(groupId, patch) {
+    const updated = this.isDemoMode
+      ? demoStore.updateGroupSettings(groupId, patch)
+      : await sbApi.updateGroupSettings(groupId, patch);
+    this.groups = this.isDemoMode ? demoStore.fetchMyGroups() : await sbApi.fetchMyGroups();
+    if (this.activeGroupId === groupId) {
+      if (this.data.group) Object.assign(this.data.group, updated);
+      await this.refreshActiveGroup({ silent: true });
+    } else {
+      this.renderAll();
+    }
+    this.toast("Groupe mis à jour ✓");
+  }
+
+  async handleDeleteGroup(group) {
+    const targetId = group.id;
+    if (this.isDemoMode) {
+      demoStore.deleteGroup(targetId);
+    } else {
+      await sbApi.deleteGroup(targetId);
+    }
+    deleteGroupSnapshot(targetId);
+    clearOutboxForGroup(targetId);
+
+    this.groups = this.isDemoMode ? demoStore.fetchMyGroups() : await sbApi.fetchMyGroups();
+    if (this.activeGroupId === targetId) {
+      sbApi.unsubscribeRealtime();
+      this.lastServerData = null;
+      if (this.groups.length > 0) {
+        await this.selectGroup(this.groups[0].id);
+      } else {
+        this.activeGroupId = null;
+        this.savePrefs({ activeGroupId: null });
+        this.data = {
+          group: null,
+          members: [],
+          categories: [],
+          expenses: [],
+          splits: [],
+          settlements: [],
+          recurring: [],
+          auditLogs: [],
+        };
+        this.renderAll();
+      }
+    }
+    this.toast(`« ${group.name} » supprimé ✓`);
+  }
+
   async handleJoinGroup(code, displayName) {
     const groupId = await sbApi.joinGroupByCode(code, displayName);
     this.groups = await sbApi.fetchMyGroups();
@@ -1433,7 +1484,7 @@ class LifeApp {
     const cat = catById.get(exp.category_id);
     const payer = memberById.get(exp.payer_member_id);
     const expSplits = splitsByExp.get(exp.id) || [];
-    const accentColor = exp.color || cat?.color || "#464b57";
+    const accentColor = exp.color || cat?.color || "#2cc7c1";
 
     let splitTxt = SPLIT_MODE_LABELS[exp.split_mode] || "";
     if (exp.split_mode === "single" && expSplits[0]) {
@@ -1456,13 +1507,13 @@ class LifeApp {
             ${exp.receipt_path ? `<span title="Justificatif">📎</span>` : ""}
           </div>
           <div class="exp-meta">
-            <span class="avatar-dot" style="background:${escapeHtml(payer?.color || "#0b827e")}"></span>
+            <span class="avatar-dot" style="background:${escapeHtml(payer?.color || "#2cc7c1")}"></span>
             <span>${escapeHtml(payer?.display_name || "?")}</span>
             ${
               cat
-                ? `<span>•</span><span style="color:${escapeHtml(cat.color)};font-weight:700">${escapeHtml(
-                    cat.short_label || cat.label
-                  )}</span>`
+                ? `<span>•</span><span class="exp-cat-tag"><span class="swatch" style="background:${escapeHtml(
+                    cat.color
+                  )}"></span>${escapeHtml(cat.short_label || cat.label)}</span>`
                 : ""
             }
             ${splitTxt ? `<span>• ${escapeHtml(splitTxt)}</span>` : ""}
@@ -1555,10 +1606,10 @@ class LifeApp {
     const gb = computeGlobalBudgetStatus(group.global_budget_cents, totalSpentCents);
     const barColor =
       gb.status === "over"
-        ? "var(--red)"
+        ? "var(--rose)"
         : gb.status === "warn"
-        ? "var(--amber)"
-        : "var(--tiffany)";
+        ? "var(--amber-vivid)"
+        : "var(--tiffany-vivid)";
 
     const gbCard = document.getElementById("homeGlobalBudgetCard");
     if (gb.capCents > 0) {
@@ -1781,7 +1832,7 @@ class LifeApp {
           <div class="transfer-card">
             <div>
               <div class="transfer-route">
-                <span class="avatar-dot" style="background:${escapeHtml(fromM?.color || "#0b827e")}"></span>
+                <span class="avatar-dot" style="background:${escapeHtml(fromM?.color || "#2cc7c1")}"></span>
                 <strong>${escapeHtml(t.fromName)}</strong>
                 <span style="color:var(--dark-muted)">vire à</span>
                 <span class="avatar-dot" style="background:${escapeHtml(toM?.color || "#ca377d")}"></span>
@@ -1991,9 +2042,9 @@ class LifeApp {
           .map((c) => {
             const cBar =
               c.status === "over"
-                ? "var(--red)"
+                ? "var(--rose)"
                 : c.status === "warn"
-                ? "var(--amber)"
+                ? "var(--amber-vivid)"
                 : c.color;
             return `
             <div class="cat-item status-${c.status}">
@@ -2067,7 +2118,7 @@ class LifeApp {
           const payer = memberById.get(r.payer_member_id)?.display_name || "?";
           const dueCount = getDueOccurrences(r).length;
           return `
-          <div class="exp-card" data-edit-rec="${escapeHtml(r.id)}" style="border-left-color:var(--tiffany)">
+          <div class="exp-card" data-edit-rec="${escapeHtml(r.id)}" style="border-left-color:var(--tiffany-vivid)">
             <div class="exp-main">
               <div class="exp-title">
                 <span>${escapeHtml(r.title)}</span>
@@ -2129,13 +2180,13 @@ class LifeApp {
     if (me) {
       quickForm.classList.remove("hidden");
       document.getElementById("myQuickPseudo").value = me.display_name || "";
-      this.myQuickSelectedColor = me.color || "#0b827e";
+      this.myQuickSelectedColor = me.color || "#2cc7c1";
       const palEl = document.getElementById("myQuickColorPalette");
       palEl.innerHTML = [
-        ...MEMBER_COLORS.slice(0, 8).map(
+        ...PROFILE_COLORS.map(
           (hex) =>
             `<button type="button" class="color-dot-btn ${
-              this.myQuickSelectedColor === hex ? "active" : ""
+              this.myQuickSelectedColor.toLowerCase() === hex.toLowerCase() ? "active" : ""
             }" data-qcolor="${hex}" style="background:${hex}" aria-label="Couleur ${hex}"></button>`
         ),
         `<input type="color" class="color-native-input" id="myQuickColorNative" value="${escapeHtml(

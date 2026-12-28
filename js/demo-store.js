@@ -45,7 +45,7 @@ function buildInitialDemoData() {
         user_id: "demo-user",
         display_name: "Simon",
         role: "admin",
-        color: "#0b827e",
+        color: "#2cc7c1",
         initial_grant_cents: 470000,
         is_active: true,
         joined_at: new Date().toISOString(),
@@ -67,7 +67,7 @@ function buildInitialDemoData() {
         user_id: null,
         display_name: "Léo",
         role: "member",
-        color: "#3b59b6",
+        color: "#3b82f6",
         initial_grant_cents: 0,
         is_active: true,
         joined_at: new Date().toISOString(),
@@ -80,7 +80,7 @@ function buildInitialDemoData() {
         slug: "logement",
         label: "Logement (Rue de Chabrol)",
         short_label: "Logement",
-        color: "#0b827e",
+        color: "#2cc7c1",
         budget_cents: 558000,
         alert_threshold_pct: 85,
         hint: "103 jours • 2'790 CHF / pers.",
@@ -92,7 +92,7 @@ function buildInitialDemoData() {
         slug: "nourriture",
         label: "Nourriture & courses",
         short_label: "Courses",
-        color: "#167d5b",
+        color: "#10b981",
         budget_cents: 195000,
         alert_threshold_pct: 80,
         hint: "~66 CHF / pers. / sem.",
@@ -104,7 +104,7 @@ function buildInitialDemoData() {
         slug: "sorties",
         label: "Bars, concerts & sorties",
         short_label: "Sorties",
-        color: "#9e620a",
+        color: "#f97316",
         budget_cents: 125000,
         alert_threshold_pct: 80,
         hint: "~42.50 CHF / pers. / sem.",
@@ -128,7 +128,7 @@ function buildInitialDemoData() {
         slug: "train",
         label: "Train Lausanne–Paris A/R",
         short_label: "Train A/R",
-        color: "#7a42a6",
+        color: "#8b5cf6",
         budget_cents: 39200,
         alert_threshold_pct: 85,
         hint: "TGV Lyria + Cartes Avantage",
@@ -140,7 +140,7 @@ function buildInitialDemoData() {
         slug: "divers",
         label: "Divers & imprévus",
         short_label: "Imprévus",
-        color: "#266a94",
+        color: "#3b82f6",
         budget_cents: 60000,
         alert_threshold_pct: 80,
         hint: "Sécurité partagée",
@@ -316,19 +316,49 @@ export const demoStore = {
       user_id: "demo-user",
       display_name: creatorName || "Simon",
       role: "admin",
-      color: "#0b827e",
+      color: "#2cc7c1",
       initial_grant_cents: 0,
       is_active: true,
       joined_at: new Date().toISOString(),
     });
     db.categories.push(
-      { id: generateUuid(), group_id: id, slug: "nourriture", label: "Courses & restos", short_label: "Courses", color: "#167d5b", budget_cents: 0, alert_threshold_pct: 80, hint: "", sort_order: 1 },
-      { id: generateUuid(), group_id: id, slug: "logement", label: "Logement", short_label: "Logement", color: "#0b827e", budget_cents: 0, alert_threshold_pct: 80, hint: "", sort_order: 2 },
+      { id: generateUuid(), group_id: id, slug: "nourriture", label: "Courses & restos", short_label: "Courses", color: "#10b981", budget_cents: 0, alert_threshold_pct: 80, hint: "", sort_order: 1 },
+      { id: generateUuid(), group_id: id, slug: "logement", label: "Logement", short_label: "Logement", color: "#2cc7c1", budget_cents: 0, alert_threshold_pct: 80, hint: "", sort_order: 2 },
       { id: generateUuid(), group_id: id, slug: "transport", label: "Transports", short_label: "Transport", color: "#ca377d", budget_cents: 0, alert_threshold_pct: 80, hint: "", sort_order: 3 },
-      { id: generateUuid(), group_id: id, slug: "divers", label: "Divers", short_label: "Divers", color: "#7a42a6", budget_cents: 0, alert_threshold_pct: 80, hint: "", sort_order: 4 }
+      { id: generateUuid(), group_id: id, slug: "sorties", label: "Sorties", short_label: "Sorties", color: "#f97316", budget_cents: 0, alert_threshold_pct: 80, hint: "", sort_order: 4 },
+      { id: generateUuid(), group_id: id, slug: "divers", label: "Divers", short_label: "Divers", color: "#8b5cf6", budget_cents: 0, alert_threshold_pct: 80, hint: "", sort_order: 5 }
     );
     saveDemo(db);
     return group;
+  },
+
+  updateGroupSettings(groupId, patch) {
+    const db = loadDemo();
+    const g = db.groups.find((x) => x.id === groupId);
+    if (!g) throw new Error("Groupe introuvable.");
+    if (patch.name !== undefined && patch.name.trim()) g.name = patch.name.trim();
+    if (patch.description !== undefined) g.description = String(patch.description).trim();
+    if (patch.base_currency !== undefined) g.base_currency = String(patch.base_currency).toUpperCase();
+    if (patch.global_budget_cents !== undefined) {
+      g.global_budget_cents = Math.max(0, Math.trunc(patch.global_budget_cents));
+    }
+    g.version = (g.version || 1) + 1;
+    saveDemo(db);
+    return g;
+  },
+
+  deleteGroup(groupId) {
+    const db = loadDemo();
+    db.groups = db.groups.filter((g) => g.id !== groupId);
+    db.members = db.members.filter((m) => m.group_id !== groupId);
+    db.categories = db.categories.filter((c) => c.group_id !== groupId);
+    db.expenses = db.expenses.filter((e) => e.group_id !== groupId);
+    db.splits = db.splits.filter((s) => s.group_id !== groupId);
+    db.settlements = db.settlements.filter((s) => s.group_id !== groupId);
+    db.recurring = db.recurring.filter((r) => r.group_id !== groupId);
+    db.auditLogs = db.auditLogs.filter((a) => a.group_id !== groupId);
+    saveDemo(db);
+    return true;
   },
 
   fetchGroupData(groupId) {
@@ -500,7 +530,7 @@ export const demoStore = {
         slug: slugify(cat.label),
         label: cat.label,
         short_label: cat.short_label || cat.label.slice(0, 18),
-        color: cat.color || "#0b827e",
+        color: cat.color || "#2cc7c1",
         budget_cents: cat.budget_cents || 0,
         alert_threshold_pct: cat.alert_threshold_pct || 80,
         hint: cat.hint || "",
