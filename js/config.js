@@ -1,0 +1,75 @@
+// Configuration Supabase conservée telle quelle depuis index.html (clé publique anon uniquement)
+export const SUPABASE_URL = "https://pkyaxlagvfttdjhaizir.supabase.co";
+export const SUPABASE_ANON_KEY =
+  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InBreWF4bGFndmZ0dGRqaGFpemlyIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTY5MDQxNjYsImV4cCI6MjExMjQ4MDE2Nn0.D2MoCpGLHGrrIzG6AWwqIg9xzqJArkhMPCncC0x7Y0k";
+
+export const APP_VERSION = "2.0.0";
+export const LOCAL_PREFS_KEY = "splitpulse_prefs_v2";
+export const DEMO_STATE_KEY = "splitpulse_demo_state_v2";
+export const LEGACY_STORAGE_KEY = "paris_2027_simon_jade_v2";
+
+export const CURRENCIES = [
+  { code: "CHF", symbol: "CHF", label: "Franc suisse (CHF)", suffix: true },
+  { code: "EUR", symbol: "€", label: "Euro (EUR)", suffix: true },
+  { code: "USD", symbol: "$", label: "Dollar US (USD)", suffix: false },
+  { code: "GBP", symbol: "£", label: "Livre sterling (GBP)", suffix: false },
+  { code: "CAD", symbol: "CA$", label: "Dollar canadien (CAD)", suffix: true },
+  { code: "JPY", symbol: "¥", label: "Yen japonais (JPY)", suffix: false },
+  { code: "SEK", symbol: "kr", label: "Couronne suédoise (SEK)", suffix: true },
+  { code: "NOK", symbol: "kr", label: "Couronne norvégienne (NOK)", suffix: true },
+];
+
+// Taux indicatifs par défaut vers CHF (l'utilisateur peut saisir le taux réel figé sur chaque dépense)
+export const DEFAULT_RATES_TO_CHF = {
+  CHF: 1.0,
+  EUR: 0.932,
+  USD: 0.885,
+  GBP: 1.115,
+  CAD: 0.635,
+  JPY: 0.0059,
+  SEK: 0.082,
+  NOK: 0.08,
+};
+
+export const MEMBER_COLORS = [
+  "#6ea8fe",
+  "#f472b6",
+  "#34d399",
+  "#fbbf24",
+  "#a78bfa",
+  "#38bdf8",
+  "#fb7185",
+  "#f97316",
+  "#2dd4bf",
+  "#c084fc",
+];
+
+export const ROLE_LABELS = {
+  admin: "Admin",
+  member: "Membre",
+  viewer: "Lecture seule",
+};
+
+export const SPLIT_MODE_LABELS = {
+  equal: "Parts égales",
+  percentage: "Pourcentages (%)",
+  weights: "Parts pondérées",
+  exact: "Montants fixes",
+  single: "Imputé à 1 pers.",
+};
+
+export const FREQUENCY_LABELS = {
+  weekly: "Hebdomadaire",
+  monthly: "Mensuel",
+  yearly: "Annuel",
+};
+
+export function getSuggestedFxRate(fromCurrency, toCurrency) {
+  const from = (fromCurrency || "CHF").toUpperCase();
+  const to = (toCurrency || "CHF").toUpperCase();
+  if (from === to) return 1;
+  const fromChf = DEFAULT_RATES_TO_CHF[from];
+  const toChf = DEFAULT_RATES_TO_CHF[to];
+  if (!fromChf || !toChf) return 1;
+  return Number((fromChf / toChf).toFixed(6));
+}

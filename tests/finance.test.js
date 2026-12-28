@@ -1,0 +1,190 @@
+import {
+  parseAmountToCents,
+  convertToGroupCents,
+  formatCents,
+  computeSplits,
+  computeMemberBalances,
+  computeMinimalSettlements,
+  computeCategoryBudgets,
+  advanceRecurringDate,
+  getDueOccurrences,
+} from "../js/finance.js";
+
+let passed = 0;
+let failed = 0;
+
+function assertEq(actual, expected, label) {
+  const a = JSON.stringify(actual);
+  const e = JSON.stringify(expected);
+  if (a === e) {
+    passed++;
+  } else {
+    failed++;
+    print(`FAIL: ${label}\n  expected: ${e}\n  actual:   ${a}`);
+  }
+}
+
+// 1. Parsing strict sans flottant
+assertEq(parseAmountToCents("0.10") + parseAmountToCents("0.20"), 30, "0.10 + 0.20 === 30 cents exact");
+assertEq(parseAmountToCents("1'234,56"), 123456, "Swiss apostrophe + comma");
+assertEq(parseAmountToCents("19.995"), 2000, "Half-up rounding on 3rd decimal");
+assertEq(parseAmountToCents("100"), 10000, "Whole integer string");
+assertEq(parseAmountToCents("0.01"), 1, "1 cent");
+
+// 2. Conversion multi-devises à taux figé
+assertEq(convertToGroupCents(1000, 0.932, "EUR", "CHF"), 932, "10.00 EUR * 0.932 = 9.32 CHF");
+assertEq(convertToGroupCents(10000, 0.9325, "EUR", "CHF"), 9325, "100.00 EUR * 0.9325 = 93.25 CHF");
+assertEq(convertToGroupCents(333, 1, "CHF", "CHF"), 333, "Same currency identity");
+assertEq(convertToGroupCents(1001, 0.932, "EUR", "CHF"), 933, "10.01 EUR * 0.932 = 9.32932 -> 933 cents");
+
+// 3. Split égal avec centimes résiduels (payeur exempté en priorité)
+const eq3 = computeSplits({
+  totalCents: 1000,
+  mode: "equal",
+  participants: [{ memberId: "a" }, { memberId: "b" }, { memberId: "c" }],
+  payerMemberId: "a",
+});
+assertEq(eq3.valid, true, "Equal 3-way valid");
+assertEq(eq3.splits.reduce((s, x) => s + x.share_cents, 0), 1000, "Equal 3-way sum exact");
+assertEq(eq3.splits, [
+  { member_id: "a", share_cents: 333, split_value: 1 },
+  { member_id: "b", share_cents: 334, split_value: 1 },
+  { member_id: "c", share_cents: 333, split_value: 1 },
+], "Residual cent goes to non-payer b first");
+
+// 4. Split égal 2 personnes montant impair (10.01 CHF)
+const eq2 = computeSplits({
+  totalCents: 1001,
+  mode: "equal",
+  participants: [{ memberId: "simon" }, { memberId: "jade" }],
+  payerMemberId: "simon",
+});
+assertEq(eq2.splits, [
+  { member_id: "simon", share_cents: 500, split_value: 1 },
+  { member_id: "jade", share_cents: 501, split_value: 1 },
+], "10.01 split 50/50 paid by Simon: Simon 5.00, Jade 5.01");
+
+// 5. Split pourcentages avec validation stricte 100%
+const pctBad = computeSplits({
+  totalCents: 10000,
+  mode: "percentage",
+  participants: [
+    { memberId: "a", value: "60" },
+    { memberId: "b", value: "39" },
+  ],
+});
+assertEq(pctBad.valid, false, "Percentage sum != 100 rejected");
+
+const pctGood = computeSplits({
+  totalCents: 1000,
+  mode: "percentage",
+  participants: [
+    { memberId: "a", value: "33.34" },
+    { memberId: "b", value: "33.33" },
+    { memberId: "c", value: "33.33" },
+  ],
+  payerMemberId: "a",
+});
+assertEq(pctGood.valid, true, "Percentage sum 100.00% accepted");
+assertEq(pctGood.splits.reduce((s, x) => s + x.share_cents, 0), 1000, "Percentage sum exact");
+
+// 6. Split pondéré + exclusion ponctuelle
+const weights = computeSplits({
+  totalCents: 10000,
+  mode: "weights",
+  participants: [
+    { memberId: "a", included: true, value: "2" },
+    { memberId: "b", included: true, value: "1" },
+    { memberId: "c", included: false, value: "1" },
+  ],
+  payerMemberId: "a",
+});
+assertEq(weights.valid, true, "Weights with exclusion valid");
+assertEq(weights.splits.length, 2, "Excluded member omitted");
+assertEq(weights.splits.reduce((s, x) => s + x.share_cents, 0), 10000, "Weights sum exact");
+assertEq(weights.splits[0].share_cents, 6667, "2/3 of 10000 has remainder 2/3 -> gets residual cent");
+assertEq(weights.splits[1].share_cents, 3333, "1/3 of 10000 has remainder 1/3 -> 3333");
+
+// 7. Montants fixes
+const exact = computeSplits({
+  totalCents: 5500,
+  mode: "exact",
+  participants: [
+    { memberId: "a", value: "30.00" },
+    { memberId: "b", value: "25.00" },
+  ],
+});
+assertEq(exact.valid, true, "Exact split valid");
+assertEq(exact.splits.reduce((s, x) => s + x.share_cents, 0), 5500, "Exact sum matches");
+
+// 8. Payé par A, imputé à B ("single")
+const single = computeSplits({
+  totalCents: 4250,
+  mode: "single",
+  participants: [{ memberId: "a" }, { memberId: "b" }],
+  payerMemberId: "a",
+  singleTargetMemberId: "b",
+});
+assertEq(single.valid, true, "Single split valid");
+assertEq(single.splits, [{ member_id: "b", share_cents: 4250, split_value: 100 }], "100% charged to B");
+
+// 9. Soldes & minimisation des dettes (4 personnes + remboursement)
+const members = [
+  { id: "m1", display_name: "Simon", initial_grant_cents: 470000 },
+  { id: "m2", display_name: "Jade", initial_grant_cents: 470000 },
+  { id: "m3", display_name: "Léo", initial_grant_cents: 0 },
+  { id: "m4", display_name: "Nina", initial_grant_cents: 0 },
+];
+const expenses = [
+  { id: "e1", payer_member_id: "m1", amount_group_cents: 12000, category_id: "c1" }, // Simon paie 120, partagé à 4 -> 30 chacun
+  { id: "e2", payer_member_id: "m2", amount_group_cents: 4000, category_id: "c1" },  // Jade paie 40, imputé à Léo
+];
+const splits = [
+  { expense_id: "e1", member_id: "m1", share_cents: 3000 },
+  { expense_id: "e1", member_id: "m2", share_cents: 3000 },
+  { expense_id: "e1", member_id: "m3", share_cents: 3000 },
+  { expense_id: "e1", member_id: "m4", share_cents: 3000 },
+  { expense_id: "e2", member_id: "m3", share_cents: 4000 },
+];
+const balances = computeMemberBalances(members, expenses, splits, []);
+assertEq(balances.reduce((s, b) => s + b.netCents, 0), 0, "Invariant: sum of net balances === 0");
+// Net: m1=+9000, m2=+1000, m3=-7000, m4=-3000
+const plan = computeMinimalSettlements(balances);
+assertEq(plan.reduce((s, t) => s + t.amountCents, 0), 10000, "Total settled matches total credits");
+assertEq(plan.length <= 3, true, "Minimal transfers <= N-1");
+
+// Après application du plan, tous les soldes tombent à 0 exact
+const settled = plan.map((t) => ({
+  from_member_id: t.fromMemberId,
+  to_member_id: t.toMemberId,
+  amount_cents: t.amountCents,
+}));
+const afterBalances = computeMemberBalances(members, expenses, splits, settled);
+assertEq(afterBalances.every((b) => b.netCents === 0), true, "All balances become exactly 0 after settlements");
+
+// 10. Budgets & alertes
+const cats = [
+  { id: "c1", label: "Courses", budget_cents: 15000, alert_threshold_pct: 80 },
+  { id: "c2", label: "Sorties", budget_cents: 10000, alert_threshold_pct: 80 },
+];
+const bud = computeCategoryBudgets(cats, expenses);
+assertEq(bud[0].status, "over", "16000 / 15000 triggers over alert");
+assertEq(bud[1].status, "ok", "0 / 10000 is ok");
+
+// 11. Récurrences (fin de mois 31 janvier -> 28 février)
+assertEq(advanceRecurringDate("2027-01-31", "monthly"), "2027-02-28", "Monthly clamps Jan 31 to Feb 28");
+assertEq(advanceRecurringDate("2027-01-01", "weekly"), "2027-01-08", "Weekly +7 days");
+assertEq(
+  getDueOccurrences({ is_active: true, frequency: "monthly", next_due_date: "2027-01-01" }, "2027-03-05"),
+  ["2027-01-01", "2027-02-01", "2027-03-01"],
+  "Generates 3 due monthly occurrences"
+);
+
+// 12. Formatage
+assertEq(formatCents(123456, "CHF"), "1'234.56 CHF", "Format CHF");
+assertEq(formatCents(-505, "EUR"), "-5.05 €", "Format negative EUR");
+
+print(`Finance tests: ${passed} passed, ${failed} failed`);
+if (failed > 0) {
+  throw new Error(`${failed} test(s) failed`);
+}

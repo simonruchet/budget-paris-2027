@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#090b10" />
+    <meta name="description" content="Application web PWA de budget collaboratif et partage de dépenses en temps réel." />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="SplitPulse" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
+    <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
+    <title>SplitPulse • Budget collaboratif temps réel</title>
+    <link rel="stylesheet" href="./css/styles.css" />
+  </head>
+  <body>
+    <!-- ÉCRAN D'AUTHENTIFICATION -->
+    <main id="authScreen" class="auth-screen hidden">
+      <section class="auth-card">
+        <div class="auth-logo">
+          <div class="auth-logo-mark">S+</div>
+          <div>
+            <h1>SplitPulse</h1>
+            <p>Budget partagé & Tricount++ temps réel</p>
+          </div>
+        </div>
+
+        <div id="pendingInviteBanner" class="invite-banner hidden"></div>
+
+        <div class="auth-tabs" role="tablist">
+          <button type="button" class="auth-tab active" data-auth-mode="login">Connexion</button>
+          <button type="button" class="auth-tab" data-auth-mode="signup">Inscription</button>
+          <button type="button" class="auth-tab" data-auth-mode="magic">Lien magique</button>
+        </div>
+
+        <form id="authForm" class="form-grid">
+          <div class="field full hidden" id="authNameField">
+            <label for="authDisplayName">Prénom / Pseudo affiché dans les groupes</label>
+            <input type="text" id="authDisplayName" placeholder="Ex: Simon, Jade, Léo..." autocomplete="name" />
+          </div>
+
+          <div class="field full">
+            <label for="authEmail">Adresse e-mail</label>
+            <input type="email" id="authEmail" placeholder="prenom@exemple.ch" autocomplete="email" required />
+          </div>
+
+          <div class="field full" id="authPasswordField">
+            <label for="authPassword">Mot de passe</label>
+            <input
+              type="password"
+              id="authPassword"
+              placeholder="Minimum 6 caractères"
+              autocomplete="current-password"
+              minlength="6"
+            />
+          </div>
+
+          <div class="field full">
+            <button type="submit" class="btn btn-primary btn-block" id="authSubmitBtn">
+              Se connecter
+            </button>
+          </div>
+        </form>
+
+        <div id="authFeedback" class="banner banner-warn hidden" style="margin-top: 12px; margin-bottom: 0"></div>
+
+        <div class="auth-divider">ou tester immédiatement</div>
+
+        <button type="button" class="btn btn-block" id="enterDemoBtn">
+          Essayer en mode Démo local (hors-ligne)
+        </button>
+      </section>
+    </main>
+
+    <!-- ÉCRAN PRINCIPAL DE L'APPLICATION -->
+    <div id="appShell" class="app-shell hidden">
+      <header class="topbar">
+        <button type="button" class="group-picker-btn" id="openGroupSwitcherBtn" title="Changer ou créer un groupe">
+          <div>
+            <div class="group-picker-title" id="topbarGroupName">Chargement…</div>
+            <div class="group-picker-sub" id="topbarGroupSub">Groupe collaboratif</div>
+          </div>
+          <span aria-hidden="true">▾</span>
+        </button>
+
+        <div class="topbar-actions">
+          <button type="button" class="status-pill" id="syncStatusBtn" title="Forcer la synchronisation">
+            <span class="status-dot"></span>
+            <span id="syncStatusLabel">Connexion…</span>
+          </button>
+          <button type="button" class="btn btn-primary btn-sm" id="desktopAddExpBtn">
+            + Dépense
+          </button>
+        </div>
+      </header>
+
+      <div id="demoBanner" class="banner banner-demo hidden">
+        <span><strong>Mode Démo local :</strong> données stockées uniquement sur cet appareil.</span>
+        <button type="button" class="btn btn-sm" id="exitDemoBtn">Se connecter à Supabase</button>
+      </div>
+
+      <div id="viewerBanner" class="banner banner-warn hidden">
+        <span><strong>Rôle Lecture seule :</strong> vous pouvez consulter le budget et exporter, mais pas modifier.</span>
+      </div>
+
+      <div id="schemaErrorBanner" class="banner banner-error hidden">
+        <span id="schemaErrorText"></span>
+        <button type="button" class="btn btn-sm" id="retryLoadBtn">Réessayer</button>
+      </div>
+
+      <nav class="desktop-tabs" aria-label="Navigation principale">
+        <button type="button" class="tab-btn active" data-tab="overview">Bilan</button>
+        <button type="button" class="tab-btn" data-tab="expenses">Dépenses</button>
+        <button type="button" class="tab-btn" data-tab="settlements">Remboursements</button>
+        <button type="button" class="tab-btn" data-tab="budgets">Budgets & Récurrents</button>
+        <button type="button" class="tab-btn" data-tab="group">Groupe & Journal</button>
+      </nav>
+
+      <!-- ÉTAT VIDE (AUCUN GROUPE ENCORE) -->
+      <section id="noGroupView" class="card hidden">
+        <h2 class="card-title">Bienvenue ! Créez ou rejoignez un budget partagé</h2>
+        <p class="card-sub" style="margin: 6px 0 16px">
+          Créez votre premier groupe (ex. « Paris 2027 • Simon & Jade » ou un voyage entre amis) ou entrez un code d'invitation reçu par lien.
+        </p>
+        <div class="btn-row">
+          <button type="button" class="btn btn-primary" id="emptyCreateGroupBtn">+ Créer un groupe</button>
+          <button type="button" class="btn" id="emptyJoinGroupBtn">Rejoindre avec un code</button>
+        </div>
+      </section>
+
+      <!-- VUE 1 : BILAN -->
+      <section class="view active" id="view-overview">
+        <div class="kpi-grid" id="kpiGrid"></div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Soldes des membres</h2>
+            <span class="card-sub" id="balanceInvariantHint">Calculs exacts en centimes</span>
+          </div>
+          <div class="member-grid" id="memberBalancesGrid"></div>
+          <div id="overviewSettleSummary" style="margin-top: 12px"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Enveloppes & alertes par catégorie</h2>
+            <button type="button" class="btn btn-sm" data-goto-tab="budgets">Gérer</button>
+          </div>
+          <div class="cat-list" id="overviewBudgetsList"></div>
+        </div>
+      </section>
+
+      <!-- VUE 2 : DÉPENSES -->
+      <section class="view" id="view-expenses">
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Dépenses (<span id="expensesCount">0</span>)</h2>
+            <button type="button" class="btn btn-primary btn-sm" id="viewAddExpBtn">+ Ajouter</button>
+          </div>
+
+          <div class="search-row">
+            <input type="search" id="expenseSearchInput" placeholder="Rechercher un titre, une note, une devise…" />
+            <select id="expenseSortSelect" aria-label="Trier les dépenses" style="width: auto">
+              <option value="date_desc">Récentes</option>
+              <option value="date_asc">Anciennes</option>
+              <option value="amount_desc">Montant ↓</option>
+              <option value="amount_asc">Montant ↑</option>
+            </select>
+          </div>
+
+          <div class="filter-bar" id="expenseFilterBar"></div>
+          <div class="exp-list" id="expensesList"></div>
+        </div>
+      </section>
+
+      <!-- VUE 3 : REMBOURSEMENTS -->
+      <section class="view" id="view-settlements">
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Plan minimal de remboursements</h2>
+            <button type="button" class="btn btn-sm" id="openManualSettlementBtn">+ Manuel</button>
+          </div>
+          <p class="card-sub" style="margin: 0 0 12px">
+            Nombre minimum de virements pour solder toutes les dettes du groupe au centime près.
+          </p>
+          <div class="transfer-list" id="suggestedTransfersList"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Historique des remboursements validés (<span id="settlementsCount">0</span>)</h2>
+          </div>
+          <div class="transfer-list" id="settlementsHistoryList"></div>
+        </div>
+      </section>
+
+      <!-- VUE 4 : BUDGETS & RÉCURRENTS -->
+      <section class="view" id="view-budgets">
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Enveloppes budgétaires</h2>
+            <button type="button" class="btn btn-primary btn-sm" id="addCategoryBtn">+ Catégorie</button>
+          </div>
+          <div class="cat-list" id="manageBudgetsList"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Dépenses récurrentes</h2>
+            <div class="btn-row">
+              <button type="button" class="btn btn-success btn-sm" id="generateDueBtn">Générer les échéances</button>
+              <button type="button" class="btn btn-primary btn-sm" id="addRecurringBtn">+ Récurrence</button>
+            </div>
+          </div>
+          <div class="exp-list" id="recurringList"></div>
+        </div>
+      </section>
+
+      <!-- VUE 5 : GROUPE & JOURNAL -->
+      <section class="view" id="view-group">
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Partage & invitation</h2>
+            <span class="badge badge-accent" id="myRoleBadge">Membre</span>
+          </div>
+          <p class="card-sub" style="margin: 0">
+            Partagez ce lien ou ce code avec vos amis : ils rejoindront directement le groupe avec synchronisation temps réel.
+          </p>
+          <div class="invite-code-box">
+            <div>
+              <div class="card-sub">Code d'invitation</div>
+              <div class="invite-code-val" id="groupInviteCode">--------</div>
+            </div>
+            <div class="btn-row">
+              <button type="button" class="btn btn-primary btn-sm" id="copyInviteLinkBtn">Copier le lien</button>
+              <button type="button" class="btn btn-sm" id="rotateInviteCodeBtn">Régénérer</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Membres & rôles</h2>
+            <button type="button" class="btn btn-sm" id="addMemberBtn">+ Invité local</button>
+          </div>
+          <div class="exp-list" id="membersManageList"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Exports & migration</h2>
+          </div>
+          <div class="btn-row">
+            <button type="button" class="btn btn-sm" id="exportCsvBtn">Exporter CSV (Excel)</button>
+            <button type="button" class="btn btn-sm" id="copyWhatsAppBtn">Résumé WhatsApp</button>
+            <button type="button" class="btn btn-sm" id="exportJsonBtn">Sauvegarde JSON</button>
+            <button type="button" class="btn btn-sm" id="importLegacyBtn">Importer ancien paris_expenses</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Journal d'activité</h2>
+            <span class="card-sub">Historique traçable des ajouts, éditions et suppressions</span>
+          </div>
+          <div class="audit-list" id="auditLogList"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Compte & appareil</h2>
+          </div>
+          <p class="card-sub" id="accountEmailLabel" style="margin: 0 0 12px"></p>
+          <div class="btn-row">
+            <button type="button" class="btn btn-sm" id="installPwaBtn" style="display: none">Installer sur l'écran d'accueil</button>
+            <button type="button" class="btn btn-danger btn-sm" id="signOutBtn">Se déconnecter</button>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- BOUTON FLOTTANT MOBILE -->
+    <button type="button" class="fab-add hidden" id="mobileFabAddBtn" aria-label="Ajouter une dépense">
+      + Dépense
+    </button>
+
+    <!-- NAVIGATION BASSE MOBILE -->
+    <nav class="bottom-nav hidden" id="bottomNav" aria-label="Navigation mobile">
+      <button type="button" class="active" data-tab="overview">
+        <span class="nav-ico">📊</span><span>Bilan</span>
+      </button>
+      <button type="button" data-tab="expenses">
+        <span class="nav-ico">🧾</span><span>Dépenses</span>
+      </button>
+      <button type="button" data-tab="settlements">
+        <span class="nav-ico">🤝</span><span>Soldes</span>
+      </button>
+      <button type="button" data-tab="budgets">
+        <span class="nav-ico">🎯</span><span>Budgets</span>
+      </button>
+      <button type="button" data-tab="group">
+        <span class="nav-ico">👥</span><span>Groupe</span>
+      </button>
+    </nav>
+
+    <!-- CONTENEUR DE MODALE DYNAMIQUE -->
+    <div id="modalRoot" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+      <div class="modal-sheet">
+        <div class="modal-header">
+          <h3 id="modalTitle">Fenêtre</h3>
+          <button type="button" class="modal-close" id="modalCloseBtn" aria-label="Fermer">✕</button>
+        </div>
+        <div class="modal-body" id="modalBody"></div>
+      </div>
+    </div>
+
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+    <!-- Client officiel Supabase JS v2 -->
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
+    <script type="module" src="./js/app.js"></script>
+  </body>
+</html>
