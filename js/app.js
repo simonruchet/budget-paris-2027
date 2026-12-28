@@ -7,16 +7,19 @@ import {
 import {
   formatCents,
   convertToGroupCents,
+  convertDisplayCents,
   computeSplits,
   computeMemberBalances,
   computeMinimalSettlements,
   computeCategoryBudgets,
+  computeGlobalBudgetStatus,
+  filterExpenses,
   getDueOccurrences,
   advanceRecurringDate,
-  parseAmountToCents,
 } from "./finance.js";
 import {
   escapeHtml,
+  haptic,
   formatDateFR,
   formatDateTimeFR,
   debounce,
@@ -33,14 +36,16 @@ import { demoStore } from "./demo-store.js";
 import {
   closeModal,
   openExpenseModal,
+  openMemberProfileModal,
+  openAddMemberModal,
+  openGlobalBudgetModal,
   openGroupSwitcherModal,
   openSettlementModal,
   openCategoryModal,
   openRecurringModal,
-  openAddMemberModal,
 } from "./modals.js";
 
-class SplitPulseApp {
+class LifeApp {
   constructor() {
     this.session = null;
     this.profile = null;
@@ -48,10 +53,17 @@ class SplitPulseApp {
     this.authMode = "login";
     this.pendingInviteCode = this.readInviteFromUrl();
 
+    const prefs = this.loadPrefs();
+    this.displayCurrency = prefs.displayCurrency || "CHF";
+    this.displayFxRate = Number(prefs.displayFxRate) > 0 ? Number(prefs.displayFxRate) : 0.932;
+
     this.groups = [];
     this.activeGroupId = null;
     this.activeTab = "overview";
-    this.expenseFilter = "all";
+
+    // Filtres Dépenses strictement séparés
+    this.selectedMemberIds = new Set(); // vide = tous les membres
+    this.selectedCategoryId = "all"; // "all" ou uuid
     this.expenseSearch = "";
     this.expenseSort = "date_desc";
 
@@ -70,7 +82,7 @@ class SplitPulseApp {
     this.toastTimer = null;
     this.debouncedRealtimeRefresh = debounce(() => {
       this.refreshActiveGroup({ silent: true });
-    }, 320);
+    }, 280);
   }
 
   readInviteFromUrl() {
@@ -100,21 +112,28 @@ class SplitPulseApp {
     localStorage.setItem(LOCAL_PREFS_KEY, JSON.stringify(merged));
   }
 
+  /**
+   * Formate un montant stocké dans la devise de base du groupe vers la devise d'affichage active (CHF/EUR).
+   */
+  fmtAmount(baseCents, opts = {}) {
+    const baseCur = this.data.group?.base_currency || "CHF";
+    const dispCur = this.displayCurrency || baseCur;
+    const converted = convertDisplayCents(baseCents, baseCur, dispCur, this.displayFxRate);
+    return formatCents(converted, dispCur, opts);
+  }
+
   toast(message, isError = false) {
     const el = document.getElementById("toast");
     el.textContent = message;
     el.className = "toast show" + (isError ? " error" : "");
     clearTimeout(this.toastTimer);
-    this.toastTimer = setTimeout(() => {
-      el.classList.remove("show");
-    }, 3200);
+    this.toastTimer = setTimeout(() => el.classList.remove("show"), 2600);
   }
 
-  setSyncStatus(state, label) {
-    const pill = document.getElementById("syncStatusBtn");
-    const text = document.getElementById("syncStatusLabel");
-    pill.className = "status-pill " + state;
-    text.textContent = label;
+  setSyncStatus(state, title) {
+    const btn = document.getElementById("syncStatusBtn");
+    btn.className = "sync-dot-btn " + state;
+    btn.title = title;
   }
 
   getDefaultDisplayName() {
@@ -151,16 +170,18 @@ class SplitPulseApp {
   }
 
   // ==========================================================================
-  // DÉMARRAGE & ÉVÉNEMENTS GLOBAUX
+  // DÉMARRAGE & ÉVÉNEMENTS
   // ==========================================================================
 
   async init() {
     this.bindEvents();
+    this.syncCurrencySwitchUI();
+    document.getElementById("displayFxRateInput").value = String(this.displayFxRate);
     this.registerServiceWorker();
 
     if (this.pendingInviteCode) {
       const banner = document.getElementById("pendingInviteBanner");
-      banner.textContent = `Invitation détectée : code ${this.pendingInviteCode}. Connectez-vous pour rejoindre le groupe automatiquement.`;
+      banner.textContent = `Code ${this.pendingInviteCode} détecté — connecte-toi pour rejoindre.`;
       banner.classList.remove("hidden");
     }
 
@@ -195,14 +216,45 @@ class SplitPulseApp {
     }
   }
 
+  syncCurrencySwitchUI() {
+    document.querySelectorAll("#globalCurrencySwitch [data-display-cur]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.displayCur === this.displayCurrency);
+    });
+  }
+
   bindEvents() {
-    // Fermeture modale
+    // Fermeture tiroir
     document.getElementById("modalCloseBtn").addEventListener("click", closeModal);
     document.getElementById("modalRoot").addEventListener("click", (e) => {
       if (e.target.id === "modalRoot") closeModal();
     });
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") closeModal();
+    });
+
+    // Switch devise CHF / EUR permanent dans la topbar
+    document.querySelectorAll("#globalCurrencySwitch [data-display-cur]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nextCur = btn.dataset.displayCur;
+        if (nextCur === this.displayCurrency) return;
+        haptic(8);
+        this.displayCurrency = nextCur;
+        this.savePrefs({ displayCurrency: nextCur });
+        this.syncCurrencySwitchUI();
+        if (this.data.group) this.renderAll();
+        this.toast(`Affichage en ${nextCur}`);
+      });
+    });
+
+    // Taux d'affichage 1 EUR = X CHF
+    document.getElementById("displayFxRateInput").addEventListener("change", (e) => {
+      const val = Number(String(e.target.value).replace(",", "."));
+      if (val > 0) {
+        this.displayFxRate = val;
+        this.savePrefs({ displayFxRate: val });
+        if (this.data.group) this.renderAll();
+        this.toast(`1 € = ${val} CHF`);
+      }
     });
 
     // Auth tabs
@@ -218,14 +270,13 @@ class SplitPulseApp {
         document
           .getElementById("authPasswordField")
           .classList.toggle("hidden", this.authMode === "magic");
-        const pwd = document.getElementById("authPassword");
-        pwd.required = this.authMode !== "magic";
+        document.getElementById("authPassword").required = this.authMode !== "magic";
         document.getElementById("authSubmitBtn").textContent =
           this.authMode === "login"
-            ? "Se connecter"
+            ? "Connexion"
             : this.authMode === "signup"
-            ? "Créer mon compte"
-            : "Envoyer le lien magique";
+            ? "Créer le compte"
+            : "Envoyer le lien";
         document.getElementById("authFeedback").classList.add("hidden");
       });
     });
@@ -235,10 +286,7 @@ class SplitPulseApp {
       this.handleAuthSubmit();
     });
 
-    document.getElementById("enterDemoBtn").addEventListener("click", () => {
-      this.enterDemoMode();
-    });
-
+    document.getElementById("enterDemoBtn").addEventListener("click", () => this.enterDemoMode());
     document.getElementById("exitDemoBtn").addEventListener("click", () => {
       this.isDemoMode = false;
       this.showAuthScreen();
@@ -246,23 +294,29 @@ class SplitPulseApp {
 
     // Navigation onglets
     document.querySelectorAll("[data-tab]").forEach((btn) => {
-      btn.addEventListener("click", () => this.switchTab(btn.dataset.tab));
+      btn.addEventListener("click", () => {
+        haptic(6);
+        this.switchTab(btn.dataset.tab);
+      });
     });
     document.querySelectorAll("[data-goto-tab]").forEach((btn) => {
       btn.addEventListener("click", () => this.switchTab(btn.dataset.gotoTab));
     });
 
-    // Topbar & FAB
+    // Topbar & ajout rapide
     document
       .getElementById("openGroupSwitcherBtn")
       .addEventListener("click", () => openGroupSwitcherModal(this, "list"));
+
     document.getElementById("syncStatusBtn").addEventListener("click", () => {
+      haptic(8);
       if (this.isDemoMode) {
-        this.toast("Mode démo local actif (aucune synchro cloud).");
+        this.toast("Mode démo local");
       } else {
         this.refreshActiveGroup({ showToast: true });
       }
     });
+
     document.getElementById("retryLoadBtn").addEventListener("click", () => {
       this.bootAuthenticated();
     });
@@ -270,16 +324,15 @@ class SplitPulseApp {
     const triggerAddExpense = () => {
       if (!this.data.group) return;
       if (!this.canWrite()) {
-        this.toast("Votre rôle (lecture seule) ne permet pas d'ajouter une dépense.", true);
+        this.toast("Mode lecture seule", true);
         return;
       }
+      haptic(10);
       openExpenseModal(this, null);
     };
-    document.getElementById("desktopAddExpBtn").addEventListener("click", triggerAddExpense);
-    document.getElementById("viewAddExpBtn").addEventListener("click", triggerAddExpense);
+    document.getElementById("homeAddExpBtn").addEventListener("click", triggerAddExpense);
     document.getElementById("mobileFabAddBtn").addEventListener("click", triggerAddExpense);
 
-    // État sans groupe
     document
       .getElementById("emptyCreateGroupBtn")
       .addEventListener("click", () => openGroupSwitcherModal(this, "create"));
@@ -289,26 +342,31 @@ class SplitPulseApp {
 
     // Filtres & recherche dépenses
     document.getElementById("expenseSearchInput").addEventListener("input", (e) => {
-      this.expenseSearch = e.target.value.trim().toLowerCase();
+      this.expenseSearch = e.target.value;
       this.renderExpenses();
     });
     document.getElementById("expenseSortSelect").addEventListener("change", (e) => {
       this.expenseSort = e.target.value;
       this.renderExpenses();
     });
+    document.getElementById("clearFiltersBtn").addEventListener("click", () => {
+      haptic(8);
+      this.selectedMemberIds.clear();
+      this.selectedCategoryId = "all";
+      this.expenseSearch = "";
+      document.getElementById("expenseSearchInput").value = "";
+      this.renderExpenses();
+    });
 
-    // Remboursements / Budgets / Récurrents
+    // Soldes / Budgets / Récurrents
     document.getElementById("openManualSettlementBtn").addEventListener("click", () => {
-      if (!this.canWrite()) return;
-      openSettlementModal(this, null);
+      if (this.canWrite()) openSettlementModal(this, null);
     });
     document.getElementById("addCategoryBtn").addEventListener("click", () => {
-      if (!this.canWrite()) return;
-      openCategoryModal(this, null);
+      if (this.canWrite()) openCategoryModal(this, null);
     });
     document.getElementById("addRecurringBtn").addEventListener("click", () => {
-      if (!this.canWrite()) return;
-      openRecurringModal(this, null);
+      if (this.canWrite()) openRecurringModal(this, null);
     });
     document.getElementById("generateDueBtn").addEventListener("click", () => {
       this.handleGenerateAllDueRecurring();
@@ -319,25 +377,23 @@ class SplitPulseApp {
       if (!this.data.group) return;
       const url = `${window.location.origin}${window.location.pathname}?join=${this.data.group.invite_code}`;
       const ok = await copyToClipboard(url);
-      this.toast(
-        ok ? "Lien d'invitation copié !" : `Code à partager : ${this.data.group.invite_code}`,
-        !ok
-      );
+      haptic(10);
+      this.toast(ok ? "Lien copié ✓" : `Code : ${this.data.group.invite_code}`, !ok);
     });
     document.getElementById("rotateInviteCodeBtn").addEventListener("click", async () => {
       if (!this.isAdmin() || this.isDemoMode) return;
-      if (!confirm("Régénérer le code d'invitation ? L'ancien lien ne fonctionnera plus.")) return;
+      if (!confirm("Créer un nouveau code ? L'ancien ne marchera plus.")) return;
       try {
         await sbApi.rotateInviteCode(this.activeGroupId);
         await this.refreshActiveGroup();
-        this.toast("Nouveau code d'invitation généré !");
+        this.toast("Nouveau code prêt ✓");
       } catch (err) {
         this.toast(formatErrorMessage(err), true);
       }
     });
     document.getElementById("addMemberBtn").addEventListener("click", () => {
       if (!this.isAdmin()) {
-        this.toast("Seul un administrateur peut ajouter un membre invité.", true);
+        this.toast("Réservé aux admins", true);
         return;
       }
       openAddMemberModal(this);
@@ -345,12 +401,12 @@ class SplitPulseApp {
     document.getElementById("exportCsvBtn").addEventListener("click", () => {
       if (!this.data.group) return;
       exportExpensesCSV(this.data);
-      this.toast("Export CSV téléchargé !");
+      this.toast("CSV téléchargé ✓");
     });
     document.getElementById("exportJsonBtn").addEventListener("click", () => {
       if (!this.data.group) return;
       exportGroupJSON(this.data);
-      this.toast("Sauvegarde JSON téléchargée !");
+      this.toast("JSON téléchargé ✓");
     });
     document.getElementById("copyWhatsAppBtn").addEventListener("click", async () => {
       if (!this.data.group) return;
@@ -370,21 +426,11 @@ class SplitPulseApp {
         expenses: this.data.expenses,
       });
       const ok = await copyToClipboard(text);
-      this.toast(ok ? "Résumé copié pour WhatsApp !" : "Impossible de copier automatiquement.", !ok);
+      this.toast(ok ? "Copié ✓" : "Copie impossible", !ok);
     });
     document.getElementById("importLegacyBtn").addEventListener("click", async () => {
-      if (this.isDemoMode) {
-        this.toast("Connectez-vous à Supabase pour importer paris_expenses.", true);
-        return;
-      }
-      if (!this.canWrite()) return;
-      if (
-        !confirm(
-          "Importer les dépenses de l'ancienne table Supabase `paris_expenses` dans ce groupe ? La table d'origine ne sera pas modifiée."
-        )
-      ) {
-        return;
-      }
+      if (this.isDemoMode || !this.canWrite()) return;
+      if (!confirm("Importer les anciennes dépenses de `paris_expenses` ?")) return;
       try {
         const count = await sbApi.importLegacyParisExpenses(
           this.data.group,
@@ -392,16 +438,11 @@ class SplitPulseApp {
           this.data.categories
         );
         await this.refreshActiveGroup();
-        this.toast(
-          count > 0
-            ? `${count} dépense(s) importée(s) depuis paris_expenses !`
-            : "Aucune dépense trouvée dans paris_expenses."
-        );
+        this.toast(count > 0 ? `${count} importée(s) ✓` : "Rien à importer");
       } catch (err) {
         this.toast(formatErrorMessage(err), true);
       }
     });
-
     document.getElementById("signOutBtn").addEventListener("click", async () => {
       if (this.isDemoMode) {
         this.isDemoMode = false;
@@ -412,13 +453,12 @@ class SplitPulseApp {
         await sbApi.signOut();
         this.session = null;
         this.showAuthScreen();
-        this.toast("Déconnecté.");
       } catch (err) {
         this.toast(formatErrorMessage(err), true);
       }
     });
 
-    // Résilience réseau & retour de veille smartphone
+    // Réseau & sortie de veille
     window.addEventListener("online", () => {
       if (!this.isDemoMode && this.activeGroupId) {
         this.setSyncStatus("syncing", "Reconnexion…");
@@ -427,9 +467,7 @@ class SplitPulseApp {
       }
     });
     window.addEventListener("offline", () => {
-      if (!this.isDemoMode) {
-        this.setSyncStatus("offline", "Hors ligne");
-      }
+      if (!this.isDemoMode) this.setSyncStatus("offline", "Hors ligne");
     });
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible" && !this.isDemoMode && this.activeGroupId) {
@@ -437,12 +475,11 @@ class SplitPulseApp {
       }
     });
 
-    // Installation PWA (Android / Chrome / Edge)
+    // Installation PWA
     window.addEventListener("beforeinstallprompt", (e) => {
       e.preventDefault();
       this.deferredInstallPrompt = e;
-      const btn = document.getElementById("installPwaBtn");
-      if (btn) btn.style.display = "inline-flex";
+      document.getElementById("installPwaBtn").style.display = "inline-flex";
     });
     document.getElementById("installPwaBtn").addEventListener("click", async () => {
       if (!this.deferredInstallPrompt) return;
@@ -454,7 +491,7 @@ class SplitPulseApp {
   }
 
   // ==========================================================================
-  // AUTHENTIFICATION & MODE DÉMO
+  // AUTH & SYNC
   // ==========================================================================
 
   showAuthScreen() {
@@ -486,20 +523,18 @@ class SplitPulseApp {
     try {
       if (this.authMode === "login") {
         await sbApi.signInWithPassword(email, password);
-        this.toast("Connexion réussie !");
+        this.toast("Connecté ✓");
       } else if (this.authMode === "signup") {
         const res = await sbApi.signUpWithPassword(email, password, displayName);
         if (!res.session) {
-          feedback.textContent =
-            "Compte créé ! Vérifiez votre boîte e-mail pour confirmer votre adresse, puis connectez-vous.";
+          feedback.textContent = "Confirme ton e-mail puis connecte-toi.";
           feedback.classList.remove("hidden");
         } else {
-          this.toast("Compte créé et connecté !");
+          this.toast("Bienvenue ✓");
         }
       } else {
         await sbApi.signInWithMagicLink(email, displayName);
-        feedback.textContent =
-          "Lien magique envoyé ! Ouvrez l'e-mail sur ce téléphone pour vous connecter instantanément.";
+        feedback.textContent = "Lien envoyé par e-mail !";
         feedback.classList.remove("hidden");
       }
     } catch (err) {
@@ -513,10 +548,9 @@ class SplitPulseApp {
   async enterDemoMode() {
     this.isDemoMode = true;
     this.showAppShell();
-    this.setSyncStatus("demo", "Démo local");
+    this.setSyncStatus("demo", "Mode démo local");
     this.groups = demoStore.fetchMyGroups();
     await this.selectGroup(this.groups[0].id);
-    this.toast("Mode démo local activé");
   }
 
   async bootAuthenticated() {
@@ -529,7 +563,6 @@ class SplitPulseApp {
         this.profile = await sbApi.fetchMyProfile(this.session.user.id).catch(() => null);
       }
 
-      // Si un code d'invitation est présent dans l'URL (?join=CODE), rejoindre automatiquement !
       if (this.pendingInviteCode) {
         try {
           const joinedId = await sbApi.joinGroupByCode(
@@ -537,7 +570,7 @@ class SplitPulseApp {
             this.getDefaultDisplayName()
           );
           this.savePrefs({ activeGroupId: joinedId });
-          this.toast("Vous avez rejoint le groupe !");
+          this.toast("Groupe rejoint ✓");
         } catch (err) {
           this.toast(formatErrorMessage(err), true);
         } finally {
@@ -564,16 +597,12 @@ class SplitPulseApp {
       const msg = String(err?.message || "");
       const banner = document.getElementById("schemaErrorBanner");
       const text = document.getElementById("schemaErrorText");
+      this.setSyncStatus("offline", "SQL requis");
       if (msg.includes("does not exist") || msg.includes("42P01") || msg.includes("schema cache")) {
-        this.setSyncStatus("offline", "Schéma SQL requis");
-        text.textContent =
-          "Les nouvelles tables collaboratives ne sont pas encore installées sur Supabase. Exécutez le script `supabase/schema.sql` dans Supabase SQL Editor puis cliquez sur Réessayer.";
+        text.textContent = "Exécute `supabase/schema.sql` dans Supabase SQL Editor puis réessaie.";
       } else if (msg.includes("permission denied") || msg.includes("42501")) {
-        this.setSyncStatus("offline", "Droits SQL requis");
-        text.textContent =
-          "Droits PostgreSQL manquants pour le rôle `authenticated` (permission denied). Relancez la dernière version de `supabase/schema.sql` dans Supabase SQL Editor puis cliquez sur Réessayer.";
+        text.textContent = "Relance `supabase/schema.sql` (droits GRANT) puis réessaie.";
       } else {
-        this.setSyncStatus("offline", "Erreur synchro");
         text.textContent = formatErrorMessage(err);
       }
       banner.classList.remove("hidden");
@@ -582,7 +611,11 @@ class SplitPulseApp {
 
   async selectGroup(groupId) {
     this.activeGroupId = groupId;
-    this.expenseFilter = "all";
+    this.selectedMemberIds.clear();
+    this.selectedCategoryId = "all";
+    this.expenseSearch = "";
+    const searchEl = document.getElementById("expenseSearchInput");
+    if (searchEl) searchEl.value = "";
     this.savePrefs({ activeGroupId: groupId });
     await this.refreshActiveGroup();
     if (!this.isDemoMode) {
@@ -600,7 +633,7 @@ class SplitPulseApp {
       },
       (status) => {
         if (status === "SUBSCRIBED") {
-          this.setSyncStatus("live", "En direct");
+          this.setSyncStatus("live", "Synchronisé en direct");
         } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
           this.setSyncStatus("offline", "Reconnexion…");
         }
@@ -619,39 +652,64 @@ class SplitPulseApp {
         this.data = demoStore.fetchGroupData(this.activeGroupId);
       } else {
         this.data = await sbApi.fetchGroupData(this.activeGroupId);
-        // Mettre à jour le titre dans la liste locale des groupes
+        // Si le groupe n'a pas encore la colonne global_budget_cents en base, on récupère l'éventuel fallback local
+        if (this.data.group && this.data.group.global_budget_cents === undefined) {
+          const prefs = this.loadPrefs();
+          this.data.group.global_budget_cents =
+            prefs.fallbackGlobalBudgets?.[this.data.group.id] || 0;
+        }
         const idx = this.groups.findIndex((g) => g.id === this.data.group.id);
         if (idx >= 0) this.groups[idx] = this.data.group;
-        this.setSyncStatus("live", "En direct");
+        this.setSyncStatus("live", "Synchronisé en direct");
       }
       this.renderAll();
-      if (showToast) this.toast("Données synchronisées !");
+      if (showToast) this.toast("À jour ✓");
     } catch (err) {
-      if (!this.isDemoMode) {
-        this.setSyncStatus("offline", "Hors ligne");
-      }
+      if (!this.isDemoMode) this.setSyncStatus("offline", "Hors ligne");
       if (!silent) this.toast(formatErrorMessage(err), true);
     }
   }
 
   // ==========================================================================
-  // HANDLERS MÉTIER (CLOUD OU DÉMO)
+  // ACTIONS MÉTIER
   // ==========================================================================
 
   async handleCreateGroup(opts) {
-    const group = this.isDemoMode
-      ? demoStore.createGroup(opts)
-      : await sbApi.createGroup(opts);
+    const group = this.isDemoMode ? demoStore.createGroup(opts) : await sbApi.createGroup(opts);
     this.groups = this.isDemoMode ? demoStore.fetchMyGroups() : await sbApi.fetchMyGroups();
     await this.selectGroup(group.id);
-    this.toast(`Groupe « ${group.name} » créé !`);
+    this.toast(`« ${group.name} » créé ✓`);
   }
 
   async handleJoinGroup(code, displayName) {
     const groupId = await sbApi.joinGroupByCode(code, displayName);
     this.groups = await sbApi.fetchMyGroups();
     await this.selectGroup(groupId);
-    this.toast("Groupe rejoint avec succès !");
+    this.toast("Groupe rejoint ✓");
+  }
+
+  async handleUpdateGlobalBudget(globalBudgetCents) {
+    if (this.isDemoMode) {
+      demoStore.updateGroupGlobalBudget(this.activeGroupId, globalBudgetCents);
+    } else {
+      try {
+        await sbApi.updateGroupGlobalBudget(this.activeGroupId, globalBudgetCents);
+      } catch (err) {
+        // Fallback gracieux si la colonne global_budget_cents n'a pas encore été ajoutée via schema.sql
+        if (String(err?.message || "").includes("global_budget_cents")) {
+          const prefs = this.loadPrefs();
+          const map = { ...(prefs.fallbackGlobalBudgets || {}), [this.activeGroupId]: globalBudgetCents };
+          this.savePrefs({ fallbackGlobalBudgets: map });
+          if (this.data.group) this.data.group.global_budget_cents = globalBudgetCents;
+          this.renderAll();
+          this.toast("Enregistré en local — relance schema.sql pour synchroniser");
+          return;
+        }
+        throw err;
+      }
+    }
+    await this.refreshActiveGroup({ silent: true });
+    this.toast("Budget global mis à jour ✓");
   }
 
   async handleSaveExpense(payload) {
@@ -661,7 +719,7 @@ class SplitPulseApp {
       await sbApi.saveExpense(payload);
     }
     await this.refreshActiveGroup({ silent: true });
-    this.toast(payload.expenseId ? "Dépense mise à jour !" : "Dépense enregistrée !");
+    this.toast(payload.expenseId ? "Modifié ✓" : "Ajouté ✓");
   }
 
   async handleDeleteExpense(expense) {
@@ -674,7 +732,7 @@ class SplitPulseApp {
       }
     }
     await this.refreshActiveGroup({ silent: true });
-    this.toast("Dépense supprimée.");
+    this.toast("Supprimé ✓");
   }
 
   async handleCreateSettlement(payload) {
@@ -684,62 +742,47 @@ class SplitPulseApp {
       await sbApi.createSettlement(payload);
     }
     await this.refreshActiveGroup({ silent: true });
-    this.toast("Remboursement validé !");
+    this.toast("Remboursement validé ✓");
   }
 
   async handleDeleteSettlement(settlementId) {
-    if (!confirm("Annuler ce remboursement ? Les soldes seront recalculés.")) return;
+    if (!confirm("Annuler ce remboursement ?")) return;
     try {
-      if (this.isDemoMode) {
-        demoStore.deleteSettlement(settlementId);
-      } else {
-        await sbApi.deleteSettlement(settlementId);
-      }
+      if (this.isDemoMode) demoStore.deleteSettlement(settlementId);
+      else await sbApi.deleteSettlement(settlementId);
       await this.refreshActiveGroup({ silent: true });
-      this.toast("Remboursement annulé.");
+      this.toast("Annulé ✓");
     } catch (err) {
       this.toast(formatErrorMessage(err), true);
     }
   }
 
   async handleSaveCategory(cat) {
-    if (this.isDemoMode) {
-      demoStore.saveCategory(this.activeGroupId, cat);
-    } else {
-      await sbApi.saveCategory(this.activeGroupId, cat);
-    }
+    if (this.isDemoMode) demoStore.saveCategory(this.activeGroupId, cat);
+    else await sbApi.saveCategory(this.activeGroupId, cat);
     await this.refreshActiveGroup({ silent: true });
-    this.toast("Enveloppe enregistrée !");
+    this.toast("Catégorie enregistrée ✓");
   }
 
   async handleDeleteCategory(cat) {
-    if (this.isDemoMode) {
-      demoStore.deleteCategory(this.activeGroupId, cat);
-    } else {
-      await sbApi.deleteCategory(this.activeGroupId, cat);
-    }
+    if (this.isDemoMode) demoStore.deleteCategory(this.activeGroupId, cat);
+    else await sbApi.deleteCategory(this.activeGroupId, cat);
     await this.refreshActiveGroup({ silent: true });
-    this.toast("Catégorie supprimée.");
+    this.toast("Supprimée ✓");
   }
 
   async handleSaveRecurring(rule) {
-    if (this.isDemoMode) {
-      demoStore.saveRecurringRule(this.activeGroupId, rule);
-    } else {
-      await sbApi.saveRecurringRule(this.activeGroupId, rule);
-    }
+    if (this.isDemoMode) demoStore.saveRecurringRule(this.activeGroupId, rule);
+    else await sbApi.saveRecurringRule(this.activeGroupId, rule);
     await this.refreshActiveGroup({ silent: true });
-    this.toast("Règle récurrente enregistrée !");
+    this.toast("Récurrence enregistrée ✓");
   }
 
   async handleDeleteRecurring(rule) {
-    if (this.isDemoMode) {
-      demoStore.deleteRecurringRule(this.activeGroupId, rule);
-    } else {
-      await sbApi.deleteRecurringRule(this.activeGroupId, rule);
-    }
+    if (this.isDemoMode) demoStore.deleteRecurringRule(this.activeGroupId, rule);
+    else await sbApi.deleteRecurringRule(this.activeGroupId, rule);
     await this.refreshActiveGroup({ silent: true });
-    this.toast("Récurrence supprimée.");
+    this.toast("Supprimée ✓");
   }
 
   async handleGenerateAllDueRecurring() {
@@ -751,7 +794,7 @@ class SplitPulseApp {
     try {
       for (const rule of recurring) {
         const dueDates = getDueOccurrences(rule);
-        if (dueDates.length === 0) continue;
+        if (!dueDates.length) continue;
 
         const amountGroupCents = convertToGroupCents(
           rule.amount_orig_cents,
@@ -784,7 +827,7 @@ class SplitPulseApp {
             fxRate: rule.fx_rate,
             amountGroupCents,
             splitMode: rule.split_mode || "equal",
-            notes: rule.notes ? `${rule.notes} (récurrent)` : "Généré automatiquement",
+            notes: rule.notes || "Récurrent",
             recurringId: rule.id,
             splits: splitRes.splits,
           };
@@ -799,24 +842,46 @@ class SplitPulseApp {
       }
 
       await this.refreshActiveGroup({ silent: true });
-      this.toast(
-        generatedCount > 0
-          ? `${generatedCount} dépense(s) récurrente(s) générée(s) !`
-          : "Aucune échéance récurrente arrivée à terme aujourd'hui."
-      );
+      this.toast(generatedCount > 0 ? `${generatedCount} générée(s) ✓` : "Rien d'échu");
     } catch (err) {
       this.toast(formatErrorMessage(err), true);
     }
   }
 
   async handleAddMember(opts) {
+    if (this.isDemoMode) demoStore.addVirtualMember(this.activeGroupId, opts);
+    else await sbApi.addVirtualMember(this.activeGroupId, opts);
+    await this.refreshActiveGroup({ silent: true });
+    this.toast(`${opts.displayName} ajouté ✓`);
+  }
+
+  async handleUpdateMemberProfile(member, { displayName, color, initialGrantCents, role }) {
     if (this.isDemoMode) {
-      demoStore.addVirtualMember(this.activeGroupId, opts);
+      demoStore.updateMemberProfile(this.activeGroupId, member.id, {
+        displayName,
+        color,
+        initialGrantCents,
+      });
+      if (role && role !== member.role) demoStore.updateMemberRole(member.id, role);
     } else {
-      await sbApi.addVirtualMember(this.activeGroupId, opts);
+      await sbApi.updateMemberProfile(this.activeGroupId, member.id, {
+        displayName,
+        color,
+        initialGrantCents,
+      });
+      if (this.isAdmin() && role && role !== member.role) {
+        await sbApi.updateMemberRole(member.id, role);
+      }
     }
     await this.refreshActiveGroup({ silent: true });
-    this.toast(`Membre « ${opts.displayName} » ajouté !`);
+    this.toast("Profil mis à jour ✓");
+  }
+
+  async handleRemoveMember(member) {
+    if (this.isDemoMode) demoStore.removeMember(this.activeGroupId, member);
+    else await sbApi.removeMember(this.activeGroupId, member);
+    await this.refreshActiveGroup({ silent: true });
+    this.toast("Membre retiré ✓");
   }
 
   async uploadReceipt(file) {
@@ -828,7 +893,7 @@ class SplitPulseApp {
   }
 
   // ==========================================================================
-  // NAVIGATION & RENDU DES VUES
+  // NAVIGATION & RENDU
   // ==========================================================================
 
   switchTab(tabId) {
@@ -850,260 +915,80 @@ class SplitPulseApp {
 
     const canWrite = hasGroup && this.canWrite();
     document.getElementById("viewerBanner").classList.toggle("hidden", !hasGroup || canWrite);
-    document.getElementById("desktopAddExpBtn").classList.toggle("hidden", !canWrite);
     document.getElementById("mobileFabAddBtn").classList.toggle("hidden", !canWrite);
+    document.getElementById("homeAddExpBtn").classList.toggle("hidden", !canWrite);
 
     if (!hasGroup) {
-      document.getElementById("topbarGroupName").textContent = "Aucun groupe";
-      document.getElementById("topbarGroupSub").textContent = "Créez ou rejoignez un groupe";
+      document.getElementById("topbarGroupName").textContent = "Life";
       return;
     }
 
-    const { group, members } = this.data;
-    document.getElementById("topbarGroupName").textContent = group.name;
-    document.getElementById("topbarGroupSub").textContent = `${
-      members.length
-    } membre${members.length > 1 ? "s" : ""} • ${group.base_currency}${
-      group.description ? " • " + group.description : ""
-    }`;
+    document.getElementById("topbarGroupName").textContent = this.data.group.name;
 
-    this.renderOverview();
+    this.renderHome();
     this.renderExpenses();
     this.renderSettlements();
-    this.renderBudgetsAndRecurring();
-    this.renderGroupAndAudit();
+    this.renderBudgets();
+    this.renderGroup();
   }
 
-  renderOverview() {
-    const { group, members, categories, expenses, splits, settlements } = this.data;
-    const cur = group.base_currency || "CHF";
-    const balances = computeMemberBalances(members, expenses, splits, settlements);
-    const budgets = computeCategoryBudgets(categories, expenses);
-    const transfers = computeMinimalSettlements(balances);
+  renderExpenseCardHtml(exp, memberById, catById, splitsByExp) {
+    const { group, members } = this.data;
+    const baseCur = group.base_currency || "CHF";
+    const cat = catById.get(exp.category_id);
+    const payer = memberById.get(exp.payer_member_id);
+    const expSplits = splitsByExp.get(exp.id) || [];
+    const accentColor = exp.color || cat?.color || "#8f9bb3";
 
-    const totalSpentCents = expenses.reduce(
-      (s, e) => s + Math.trunc(Number(e.amount_group_cents) || 0),
-      0
-    );
-    const totalBudgetCents = budgets.reduce((s, b) => s + b.budgetCents, 0);
-    const totalGrantsCents = balances.reduce((s, b) => s + b.initialGrantCents, 0);
-    const alertCount = budgets.filter((b) => b.status === "warn" || b.status === "over").length;
-    const myMember = this.getMyMember();
-    const myBal = balances.find((b) => b.memberId === myMember?.id);
-
-    const kpis = [
-      {
-        label: "Total dépensé",
-        val: formatCents(totalSpentCents, cur),
-        sub: `${expenses.length} dépense${expenses.length > 1 ? "s" : ""}`,
-        cls: "",
-      },
-      {
-        label: totalBudgetCents > 0 ? "Reste sur budget prévu" : "Dépense moyenne / pers.",
-        val:
-          totalBudgetCents > 0
-            ? formatCents(totalBudgetCents - totalSpentCents, cur, { showSign: true })
-            : formatCents(Math.round(totalSpentCents / Math.max(1, members.length)), cur),
-        sub:
-          totalBudgetCents > 0
-            ? `Prévu : ${formatCents(totalBudgetCents, cur)}`
-            : `Sur ${members.length} membre(s)`,
-        cls:
-          totalBudgetCents > 0
-            ? totalBudgetCents - totalSpentCents >= 0
-              ? "pos"
-              : "neg"
-            : "",
-      },
-      {
-        label: myBal ? `Mon solde (${myBal.displayName})` : "Virements à faire",
-        val: myBal
-          ? formatCents(myBal.netCents, cur, { showSign: true })
-          : String(transfers.length),
-        sub: myBal
-          ? myBal.netCents > 0
-            ? "On vous doit cette somme"
-            : myBal.netCents < 0
-            ? "Vous devez cette somme"
-            : "Parfaitement à l'équilibre"
-          : "Pour équilibrer le groupe",
-        cls: myBal ? (myBal.netCents > 0 ? "pos" : myBal.netCents < 0 ? "neg" : "") : "",
-      },
-      {
-        label: totalGrantsCents > 0 ? "Bourses cumulées" : "Alertes enveloppes",
-        val:
-          totalGrantsCents > 0
-            ? formatCents(totalGrantsCents, cur)
-            : alertCount > 0
-            ? `${alertCount} alerte${alertCount > 1 ? "s" : ""}`
-            : "Aucune",
-        sub:
-          totalGrantsCents > 0
-            ? `Écart bourses/prévu : ${formatCents(totalGrantsCents - totalBudgetCents, cur, {
-                showSign: true,
-              })}`
-            : alertCount > 0
-            ? "Seuil atteint ou dépassé"
-            : "Toutes les enveloppes OK",
-        cls:
-          totalGrantsCents > 0
-            ? totalGrantsCents - totalBudgetCents >= 0
-              ? "pos"
-              : "neg"
-            : alertCount > 0
-            ? "warn"
-            : "pos",
-      },
-    ];
-
-    document.getElementById("kpiGrid").innerHTML = kpis
-      .map(
-        (k) => `
-      <div class="kpi">
-        <div class="kpi-label">${escapeHtml(k.label)}</div>
-        <div class="kpi-val num ${k.cls}">${escapeHtml(k.val)}</div>
-        <div class="kpi-sub">${escapeHtml(k.sub)}</div>
-      </div>`
-      )
-      .join("");
-
-    // Soldes des membres
-    document.getElementById("memberBalancesGrid").innerHTML = balances
-      .map((b) => {
-        const netCls = b.netCents > 0 ? "pos" : b.netCents < 0 ? "neg" : "";
-        return `
-        <div class="member-card">
-          <div class="member-head">
-            <div class="member-ident">
-              <span class="avatar-dot" style="background:${escapeHtml(b.color)}"></span>
-              <span class="member-name">${escapeHtml(b.displayName)}</span>
-            </div>
-            <strong class="num ${netCls}">${escapeHtml(
-          formatCents(b.netCents, cur, { showSign: true })
-        )}</strong>
-          </div>
-          <div class="stat-row">
-            <span>Payé directement :</span>
-            <strong class="num">${escapeHtml(formatCents(b.paidExpensesCents, cur))}</strong>
-          </div>
-          <div class="stat-row">
-            <span>Sa part réelle :</span>
-            <strong class="num">${escapeHtml(formatCents(b.owedExpensesCents, cur))}</strong>
-          </div>
-          ${
-            b.initialGrantCents > 0
-              ? `<div class="stat-row">
-                  <span>Reste bourse (${escapeHtml(formatCents(b.initialGrantCents, cur, { compact: true }))}) :</span>
-                  <strong class="num ${b.remainingGrantCents < 0 ? "neg" : "pos"}">${escapeHtml(
-                  formatCents(b.remainingGrantCents, cur)
-                )}</strong>
-                </div>`
-              : ""
-          }
-        </div>`;
-      })
-      .join("");
-
-    // Encart rapide remboursement
-    const settleBox = document.getElementById("overviewSettleSummary");
-    if (transfers.length === 0) {
-      settleBox.innerHTML = `<div class="banner" style="background:var(--green-soft);border:1px solid rgba(52,211,153,0.35);color:var(--green);margin:0">
-        <span><strong>Parfaitement à l'équilibre !</strong> Aucun remboursement en attente (0.00 ${escapeHtml(
-          cur
-        )}).</span>
-      </div>`;
-    } else {
-      const top = transfers[0];
-      settleBox.innerHTML = `<div class="transfer-card" style="background:var(--bg)">
-        <div class="transfer-route">
-          <span>${escapeHtml(top.fromName)}</span>
-          <span style="color:var(--muted)">→</span>
-          <span>${escapeHtml(top.toName)}</span>
-          ${
-            transfers.length > 1
-              ? `<span class="badge badge-muted">+${transfers.length - 1} autre(s)</span>`
-              : ""
-          }
-        </div>
-        <div class="btn-row" style="align-items:center">
-          <span class="transfer-amount num">${escapeHtml(formatCents(top.amountCents, cur))}</span>
-          <button type="button" class="btn btn-sm" id="gotoSettlementsFromOverview">Voir & valider</button>
-        </div>
-      </div>`;
-      document
-        .getElementById("gotoSettlementsFromOverview")
-        ?.addEventListener("click", () => this.switchTab("settlements"));
+    let splitTxt = SPLIT_MODE_LABELS[exp.split_mode] || "";
+    if (exp.split_mode === "single" && expSplits[0]) {
+      const target = memberById.get(expSplits[0].member_id);
+      splitTxt = `→ ${target?.display_name || "?"}`;
+    } else if (exp.split_mode === "equal" && expSplits.length < members.length) {
+      splitTxt = `${expSplits.length}/${members.length}`;
     }
 
-    // Enveloppes catégories
-    const listEl = document.getElementById("overviewBudgetsList");
-    if (budgets.length === 0) {
-      listEl.innerHTML = `<div class="empty-state">Aucune catégorie configurée.</div>`;
-    } else {
-      listEl.innerHTML = budgets
-        .map((c) => {
-          const barColor =
-            c.status === "over"
-              ? "var(--red)"
-              : c.status === "warn"
-              ? "var(--amber)"
-              : c.color;
-          const statusBadge =
-            c.status === "over"
-              ? `<span class="badge badge-over">Dépassé (${c.pctRaw}%)</span>`
-              : c.status === "warn"
-              ? `<span class="badge badge-warn">Alerte ${c.pctRaw}%</span>`
-              : c.budgetCents > 0
-              ? `<span class="badge badge-ok">${c.pctRaw}%</span>`
-              : "";
+    const showOrig = exp.orig_currency && exp.orig_currency !== this.displayCurrency;
 
-          return `
-          <div class="cat-item status-${c.status}">
-            <div class="cat-top">
-              <div class="cat-label-wrap">
-                <span class="swatch" style="background:${escapeHtml(c.color)}"></span>
-                <span>${escapeHtml(c.label)}</span>
-                ${statusBadge}
-              </div>
-              <div class="num">
-                <strong>${escapeHtml(formatCents(c.spentCents, cur))}</strong>
-                ${
-                  c.budgetCents > 0
-                    ? `<span style="color:var(--muted)"> / ${escapeHtml(
-                        formatCents(c.budgetCents, cur, { compact: true })
-                      )}</span>`
-                    : ""
-                }
-              </div>
-            </div>
+    return `
+      <div class="exp-card" data-open-expense="${escapeHtml(
+        exp.id
+      )}" style="border-left-color:${escapeHtml(accentColor)}">
+        <div class="exp-main">
+          <div class="exp-title">
+            <span class="exp-title-text">${escapeHtml(exp.title)}</span>
+            ${exp.receipt_path ? `<span title="Justificatif">📎</span>` : ""}
+          </div>
+          <div class="exp-meta">
+            <span class="avatar-dot" style="background:${escapeHtml(payer?.color || "#6ea8fe")}"></span>
+            <span>${escapeHtml(payer?.display_name || "?")}</span>
             ${
-              c.budgetCents > 0
-                ? `<div class="progress-track">
-                    <div class="progress-fill" style="width:${c.pctBar}%;background:${barColor}"></div>
-                  </div>`
+              cat
+                ? `<span>•</span><span style="color:${escapeHtml(cat.color)};font-weight:700">${escapeHtml(
+                    cat.short_label || cat.label
+                  )}</span>`
                 : ""
             }
-            <div class="cat-foot">
-              <span>${escapeHtml(c.hint || "")}</span>
-              ${
-                c.budgetCents > 0
-                  ? `<span class="num ${c.remainingCents < 0 ? "neg" : ""}">${
-                      c.remainingCents < 0
-                        ? "Dépassement : +" + escapeHtml(formatCents(-c.remainingCents, cur))
-                        : "Reste : " + escapeHtml(formatCents(c.remainingCents, cur))
-                    }</span>`
-                  : `<span>Sans plafond</span>`
-              }
-            </div>
-          </div>`;
-        })
-        .join("");
-    }
+            ${splitTxt ? `<span>• ${escapeHtml(splitTxt)}</span>` : ""}
+            <span>• ${escapeHtml(formatDateFR(exp.expense_date))}</span>
+          </div>
+        </div>
+        <div class="exp-right">
+          <div class="exp-amount num">${escapeHtml(this.fmtAmount(exp.amount_group_cents))}</div>
+          ${
+            showOrig
+              ? `<div class="exp-orig num">${escapeHtml(
+                  formatCents(exp.amount_orig_cents, exp.orig_currency)
+                )}${exp.orig_currency !== baseCur ? ` · ${Number(exp.fx_rate).toFixed(3)}` : ""}</div>`
+              : ""
+          }
+        </div>
+      </div>
+    `;
   }
 
-  renderExpenses() {
-    const { group, members, categories, expenses, splits } = this.data;
-    const cur = group.base_currency || "CHF";
+  renderHome() {
+    const { group, members, categories, expenses, splits, settlements } = this.data;
     const memberById = new Map(members.map((m) => [m.id, m]));
     const catById = new Map(categories.map((c) => [c.id, c]));
     const splitsByExp = new Map();
@@ -1112,142 +997,258 @@ class SplitPulseApp {
       splitsByExp.get(s.expense_id).push(s);
     }
 
-    // Barre de filtres
-    const filters = [
-      { id: "all", label: "Tout" },
-      ...members.map((m) => ({ id: "payer:" + m.id, label: `Payé par ${m.display_name}` })),
-      ...categories.map((c) => ({ id: "cat:" + c.id, label: c.short_label || c.label })),
-    ];
+    const balances = computeMemberBalances(members, expenses, splits, settlements);
+    const transfers = computeMinimalSettlements(balances);
+    const totalSpentCents = expenses.reduce(
+      (s, e) => s + Math.trunc(Number(e.amount_group_cents) || 0),
+      0
+    );
 
-    const filterBar = document.getElementById("expenseFilterBar");
-    filterBar.innerHTML = filters
-      .map(
-        (f) =>
-          `<button type="button" class="chip ${
-            this.expenseFilter === f.id ? "active" : ""
-          }" data-exp-filter="${escapeHtml(f.id)}">${escapeHtml(f.label)}</button>`
-      )
+    // 1. Carte Héro Solde (Tricount + Done!)
+    let headline = `<span class="pos">À l'équilibre ✓</span>`;
+    let subline = `Total dépensé : ${this.fmtAmount(totalSpentCents)}`;
+    let actionBtn = "";
+
+    if (transfers.length > 0) {
+      const top = transfers[0];
+      headline = `${escapeHtml(top.fromName)} doit <span class="num" style="color:var(--accent)">${escapeHtml(
+        this.fmtAmount(top.amountCents)
+      )}</span> à ${escapeHtml(top.toName)}`;
+      subline =
+        transfers.length > 1
+          ? `+${transfers.length - 1} autre virement • Total : ${this.fmtAmount(totalSpentCents)}`
+          : `Total dépensé : ${this.fmtAmount(totalSpentCents)}`;
+      actionBtn = `<button type="button" class="btn btn-sm" id="homeSettleLink">Solder →</button>`;
+    }
+
+    const memberPills = balances
+      .map((b) => {
+        const cls = b.netCents > 0 ? "pos" : b.netCents < 0 ? "neg" : "";
+        return `
+        <button type="button" class="member-pill" data-quick-member="${escapeHtml(b.memberId)}">
+          <span class="avatar-dot" style="background:${escapeHtml(b.color)}"></span>
+          <span>${escapeHtml(b.displayName)}</span>
+          <span class="num ${cls}">${escapeHtml(
+          this.fmtAmount(b.netCents, { showSign: true, compact: true })
+        )}</span>
+        </button>`;
+      })
       .join("");
-    filterBar.querySelectorAll("[data-exp-filter]").forEach((btn) => {
+
+    document.getElementById("homeHeroCard").innerHTML = `
+      <div class="hero-kicker">
+        <span>Équilibre</span>
+        ${actionBtn}
+      </div>
+      <div class="hero-headline">${headline}</div>
+      <div class="hero-sub num">${escapeHtml(subline)}</div>
+      <div class="member-pills-row">${memberPills}</div>
+    `;
+
+    document
+      .getElementById("homeSettleLink")
+      ?.addEventListener("click", () => this.switchTab("settlements"));
+
+    document.querySelectorAll("[data-quick-member]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        this.expenseFilter = btn.dataset.expFilter;
+        const m = members.find((x) => x.id === btn.dataset.quickMember);
+        if (m) openMemberProfileModal(this, m);
+      });
+    });
+
+    // 2. Carte Budget global
+    const gb = computeGlobalBudgetStatus(group.global_budget_cents, totalSpentCents);
+    const barColor =
+      gb.status === "over"
+        ? "var(--red)"
+        : gb.status === "warn"
+        ? "var(--amber)"
+        : "var(--green)";
+
+    const gbCard = document.getElementById("homeGlobalBudgetCard");
+    if (gb.capCents > 0) {
+      const remLabel =
+        gb.remainingCents < 0
+          ? `<span class="neg">+${escapeHtml(this.fmtAmount(-gb.remainingCents))} dépassé</span>`
+          : `<span class="pos">${escapeHtml(this.fmtAmount(gb.remainingCents))} restants</span>`;
+      gbCard.innerHTML = `
+        <div class="card-header" style="margin-bottom:4px">
+          <h2 class="card-title">💰 Budget global</h2>
+          <span class="badge ${
+            gb.status === "over"
+              ? "badge-over"
+              : gb.status === "warn"
+              ? "badge-warn"
+              : "badge-ok"
+          }">${gb.pctRaw}%</span>
+        </div>
+        <div class="budget-big-row">
+          <div class="budget-big-val num">${remLabel}</div>
+          <span class="card-sub num">${escapeHtml(
+            this.fmtAmount(gb.spentCents, { compact: true })
+          )} / ${escapeHtml(this.fmtAmount(gb.capCents, { compact: true }))}</span>
+        </div>
+        <div class="progress-track">
+          <div class="progress-fill" style="width:${gb.pctBar}%;background:${barColor}"></div>
+        </div>
+      `;
+    } else {
+      gbCard.innerHTML = `
+        <div class="card-header" style="margin-bottom:0">
+          <div>
+            <h2 class="card-title">💰 Budget global</h2>
+            <div class="card-sub">Définir un plafond total</div>
+          </div>
+          <span class="btn btn-sm">Définir</span>
+        </div>
+      `;
+    }
+    gbCard.onclick = () => {
+      if (this.canWrite()) openGlobalBudgetModal(this);
+      else this.switchTab("budgets");
+    };
+
+    // 3. Aperçu des 3 dernières dépenses
+    const recent = [...expenses]
+      .sort(
+        (a, b) =>
+          String(b.expense_date).localeCompare(String(a.expense_date)) ||
+          String(b.created_at || "").localeCompare(String(a.created_at || ""))
+      )
+      .slice(0, 3);
+
+    const recentEl = document.getElementById("homeRecentList");
+    if (!recent.length) {
+      recentEl.innerHTML = `<div class="empty-state">Aucune dépense</div>`;
+    } else {
+      recentEl.innerHTML = recent
+        .map((e) => this.renderExpenseCardHtml(e, memberById, catById, splitsByExp))
+        .join("");
+      recentEl.querySelectorAll("[data-open-expense]").forEach((card) => {
+        card.addEventListener("click", () => {
+          const exp = expenses.find((x) => x.id === card.dataset.openExpense);
+          if (exp) openExpenseModal(this, exp);
+        });
+      });
+    }
+  }
+
+  renderExpenses() {
+    const { members, categories, expenses, splits } = this.data;
+    const memberById = new Map(members.map((m) => [m.id, m]));
+    const catById = new Map(categories.map((c) => [c.id, c]));
+    const splitsByExp = new Map();
+    for (const s of splits) {
+      if (!splitsByExp.has(s.expense_id)) splitsByExp.set(s.expense_id, []);
+      splitsByExp.get(s.expense_id).push(s);
+    }
+
+    // --- FILTRE 1 : PERSONNE(S) (multi-sélection indépendante) ---
+    const allMembersActive = this.selectedMemberIds.size === 0;
+    const memBar = document.getElementById("memberFilterBar");
+    memBar.innerHTML = [
+      `<button type="button" class="chip ${
+        allMembersActive ? "active" : ""
+      }" data-mfilter="all">Tous</button>`,
+      ...members.map((m) => {
+        const active = this.selectedMemberIds.has(m.id);
+        return `<button type="button" class="chip ${
+          active ? "active" : ""
+        }" data-mfilter="${escapeHtml(m.id)}">
+          <span class="avatar-dot" style="background:${escapeHtml(m.color)}"></span>
+          <span>${escapeHtml(m.display_name)}</span>
+        </button>`;
+      }),
+    ].join("");
+
+    memBar.querySelectorAll("[data-mfilter]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        haptic(6);
+        const val = btn.dataset.mfilter;
+        if (val === "all") {
+          this.selectedMemberIds.clear();
+        } else {
+          if (this.selectedMemberIds.has(val)) {
+            this.selectedMemberIds.delete(val);
+          } else {
+            this.selectedMemberIds.add(val);
+          }
+          // Si tous les membres sont cochés individuellement, on reste sur la sélection claire (équivalent à tous)
+          if (this.selectedMemberIds.size === members.length && members.length > 1) {
+            // Laisse les deux cochés visuellement pour que "Simon + Jade" soit explicite !
+          }
+        }
         this.renderExpenses();
       });
     });
 
-    // Filtrage + recherche + tri
-    let list = [...expenses];
-    if (this.expenseFilter.startsWith("payer:")) {
-      const mid = this.expenseFilter.slice(6);
-      list = list.filter((e) => e.payer_member_id === mid);
-    } else if (this.expenseFilter.startsWith("cat:")) {
-      const cid = this.expenseFilter.slice(4);
-      list = list.filter((e) => e.category_id === cid);
-    }
+    // --- FILTRE 2 : CATÉGORIE (totalement indépendant) ---
+    const catBar = document.getElementById("categoryFilterBar");
+    catBar.innerHTML = [
+      `<button type="button" class="chip ${
+        this.selectedCategoryId === "all" ? "active" : ""
+      }" data-cfilter="all">Toutes</button>`,
+      ...categories.map(
+        (c) =>
+          `<button type="button" class="chip ${
+            this.selectedCategoryId === c.id ? "active" : ""
+          }" data-cfilter="${escapeHtml(c.id)}">
+            <span class="swatch" style="background:${escapeHtml(c.color)}"></span>
+            <span>${escapeHtml(c.short_label || c.label)}</span>
+          </button>`
+      ),
+    ].join("");
 
-    if (this.expenseSearch) {
-      const q = this.expenseSearch;
-      list = list.filter((e) => {
-        const cat = catById.get(e.category_id);
-        const payer = memberById.get(e.payer_member_id);
-        return (
-          (e.title || "").toLowerCase().includes(q) ||
-          (e.notes || "").toLowerCase().includes(q) ||
-          (e.orig_currency || "").toLowerCase().includes(q) ||
-          (cat?.label || "").toLowerCase().includes(q) ||
-          (payer?.display_name || "").toLowerCase().includes(q)
-        );
+    catBar.querySelectorAll("[data-cfilter]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        haptic(6);
+        const val = btn.dataset.cfilter;
+        this.selectedCategoryId = this.selectedCategoryId === val ? "all" : val;
+        this.renderExpenses();
       });
-    }
-
-    list.sort((a, b) => {
-      if (this.expenseSort === "date_asc") {
-        return String(a.expense_date).localeCompare(String(b.expense_date));
-      }
-      if (this.expenseSort === "amount_desc") {
-        return Number(b.amount_group_cents) - Number(a.amount_group_cents);
-      }
-      if (this.expenseSort === "amount_asc") {
-        return Number(a.amount_group_cents) - Number(b.amount_group_cents);
-      }
-      return (
-        String(b.expense_date).localeCompare(String(a.expense_date)) ||
-        String(b.created_at || "").localeCompare(String(a.created_at || ""))
-      );
     });
 
-    document.getElementById("expensesCount").textContent = String(list.length);
-    const listEl = document.getElementById("expensesList");
+    // Application des 2 filtres combinés + recherche + tri
+    const { items, subtotalCents } = filterExpenses({
+      expenses,
+      selectedMemberIds: Array.from(this.selectedMemberIds),
+      selectedCategoryId: this.selectedCategoryId,
+      searchQuery: this.expenseSearch,
+      sortBy: this.expenseSort,
+      memberById,
+      categoryById,
+    });
 
-    if (list.length === 0) {
-      listEl.innerHTML = `<div class="empty-state">Aucune dépense trouvée. Appuyez sur « + Dépense » pour en ajouter une.</div>`;
+    const hasActiveFilter =
+      this.selectedMemberIds.size > 0 ||
+      this.selectedCategoryId !== "all" ||
+      this.expenseSearch.trim().length > 0;
+
+    document.getElementById("expensesSummaryText").textContent = `${items.length} dépense${
+      items.length > 1 ? "s" : ""
+    } • ${this.fmtAmount(subtotalCents)}`;
+    document.getElementById("clearFiltersBtn").classList.toggle("hidden", !hasActiveFilter);
+
+    const listEl = document.getElementById("expensesList");
+    if (!items.length) {
+      listEl.innerHTML = `<div class="empty-state">Aucune dépense pour ce filtre.</div>`;
       return;
     }
 
-    listEl.innerHTML = list
-      .map((exp) => {
-        const cat = catById.get(exp.category_id);
-        const payer = memberById.get(exp.payer_member_id);
-        const expSplits = splitsByExp.get(exp.id) || [];
-        const isForeign = exp.orig_currency && exp.orig_currency !== cur;
-
-        let splitLabel = SPLIT_MODE_LABELS[exp.split_mode] || exp.split_mode;
-        if (exp.split_mode === "single" && expSplits[0]) {
-          const target = memberById.get(expSplits[0].member_id);
-          splitLabel = `Imputé à ${target?.display_name || "?"}`;
-        } else if (exp.split_mode === "equal" && expSplits.length < members.length) {
-          splitLabel = `Égal (${expSplits.length}/${members.length} pers.)`;
-        }
-
-        return `
-        <div class="exp-card" data-open-expense="${escapeHtml(
-          exp.id
-        )}" style="border-left-color:${escapeHtml(cat?.color || "#93a0b8")}">
-          <div class="exp-main">
-            <div class="exp-title">
-              <span class="exp-title-text">${escapeHtml(exp.title)}</span>
-              ${exp.receipt_path ? `<span title="Justificatif attaché">📎</span>` : ""}
-            </div>
-            <div class="exp-meta">
-              <span class="badge" style="background:${escapeHtml(
-                payer?.color || "#6ea8fe"
-              )}24;color:${escapeHtml(payer?.color || "#6ea8fe")}">${escapeHtml(
-          payer?.display_name || "?"
-        )}</span>
-              <span style="color:${escapeHtml(cat?.color || "#93a0b8")};font-weight:700">${escapeHtml(
-          cat?.short_label || "Autre"
-        )}</span>
-              <span>• ${escapeHtml(splitLabel)}</span>
-              <span>• ${escapeHtml(formatDateFR(exp.expense_date))}</span>
-            </div>
-          </div>
-          <div class="exp-right">
-            <div class="exp-amount num">${escapeHtml(
-              formatCents(exp.amount_group_cents, cur)
-            )}</div>
-            ${
-              isForeign
-                ? `<div class="exp-orig num">${escapeHtml(
-                    formatCents(exp.amount_orig_cents, exp.orig_currency)
-                  )} @ ${escapeHtml(Number(exp.fx_rate).toFixed(4))}</div>`
-                : ""
-            }
-          </div>
-        </div>`;
-      })
+    listEl.innerHTML = items
+      .map((e) => this.renderExpenseCardHtml(e, memberById, catById, splitsByExp))
       .join("");
 
     listEl.querySelectorAll("[data-open-expense]").forEach((card) => {
       card.addEventListener("click", () => {
-        const exp = this.data.expenses.find((e) => e.id === card.dataset.openExpense);
+        const exp = expenses.find((x) => x.id === card.dataset.openExpense);
         if (exp) openExpenseModal(this, exp);
       });
     });
   }
 
   renderSettlements() {
-    const { group, members, expenses, splits, settlements } = this.data;
-    const cur = group.base_currency || "CHF";
+    const { members, expenses, splits, settlements } = this.data;
     const canWrite = this.canWrite();
     const memberById = new Map(members.map((m) => [m.id, m]));
     const balances = computeMemberBalances(members, expenses, splits, settlements);
@@ -1256,26 +1257,23 @@ class SplitPulseApp {
     document.getElementById("openManualSettlementBtn").classList.toggle("hidden", !canWrite);
 
     const sugEl = document.getElementById("suggestedTransfersList");
-    if (transfers.length === 0) {
-      sugEl.innerHTML = `<div class="empty-state pos">Tous les comptes du groupe sont parfaitement soldés !</div>`;
+    if (!transfers.length) {
+      sugEl.innerHTML = `<div class="empty-state pos">Tout est soldé ✓</div>`;
     } else {
       sugEl.innerHTML = transfers
         .map(
           (t, idx) => `
         <div class="transfer-card">
-          <div>
-            <div class="transfer-route">
-              <strong>${escapeHtml(t.fromName)}</strong>
-              <span style="color:var(--muted)">vire à</span>
-              <strong>${escapeHtml(t.toName)}</strong>
-            </div>
-            <div class="card-sub">Virement simplifié #${idx + 1}</div>
+          <div class="transfer-route">
+            <strong>${escapeHtml(t.fromName)}</strong>
+            <span style="color:var(--muted)">→</span>
+            <strong>${escapeHtml(t.toName)}</strong>
           </div>
           <div class="btn-row" style="align-items:center">
-            <span class="transfer-amount num">${escapeHtml(formatCents(t.amountCents, cur))}</span>
+            <span class="transfer-amount num">${escapeHtml(this.fmtAmount(t.amountCents))}</span>
             ${
               canWrite
-                ? `<button type="button" class="btn btn-success btn-sm" data-settle-idx="${idx}">Valider</button>`
+                ? `<button type="button" class="btn btn-success btn-sm" data-settle-idx="${idx}">Fait ✓</button>`
                 : ""
             }
           </div>
@@ -1293,8 +1291,8 @@ class SplitPulseApp {
 
     document.getElementById("settlementsCount").textContent = String(settlements.length);
     const histEl = document.getElementById("settlementsHistoryList");
-    if (settlements.length === 0) {
-      histEl.innerHTML = `<div class="empty-state">Aucun remboursement validé pour le moment.</div>`;
+    if (!settlements.length) {
+      histEl.innerHTML = `<div class="empty-state">Aucun virement validé</div>`;
     } else {
       histEl.innerHTML = settlements
         .map((st) => {
@@ -1305,7 +1303,7 @@ class SplitPulseApp {
             <div>
               <div class="transfer-route">
                 <span>${escapeHtml(from)}</span>
-                <span style="color:var(--green)">→</span>
+                <span class="pos">→</span>
                 <span>${escapeHtml(to)}</span>
               </div>
               <div class="card-sub">${escapeHtml(formatDateFR(st.settlement_date))}${
@@ -1313,7 +1311,7 @@ class SplitPulseApp {
           }</div>
             </div>
             <div class="btn-row" style="align-items:center">
-              <strong class="num pos">${escapeHtml(formatCents(st.amount_cents, cur))}</strong>
+              <strong class="num pos">${escapeHtml(this.fmtAmount(st.amount_cents))}</strong>
               ${
                 canWrite
                   ? `<button type="button" class="btn btn-danger btn-sm" data-del-settlement="${escapeHtml(
@@ -1334,13 +1332,74 @@ class SplitPulseApp {
     }
   }
 
-  renderBudgetsAndRecurring() {
+  renderBudgets() {
     const { group, members, categories, expenses, recurring } = this.data;
-    const cur = group.base_currency || "CHF";
     const canWrite = this.canWrite();
     const memberById = new Map(members.map((m) => [m.id, m]));
     const budgets = computeCategoryBudgets(categories, expenses);
+    const totalSpentCents = expenses.reduce(
+      (s, e) => s + Math.trunc(Number(e.amount_group_cents) || 0),
+      0
+    );
 
+    // 1. Section Budget Général
+    const gb = computeGlobalBudgetStatus(group.global_budget_cents, totalSpentCents);
+    const barColor =
+      gb.status === "over"
+        ? "var(--red)"
+        : gb.status === "warn"
+        ? "var(--amber)"
+        : "var(--green)";
+
+    document.getElementById("budgetGlobalSection").innerHTML = `
+      <div class="card-header">
+        <h2 class="card-title">💰 Budget général</h2>
+        ${
+          canWrite
+            ? `<button type="button" class="btn btn-sm" id="editGlobalBudgetBtn">${
+                gb.capCents > 0 ? "Modifier" : "Définir"
+              }</button>`
+            : ""
+        }
+      </div>
+      ${
+        gb.capCents > 0
+          ? `
+            <div class="budget-big-row">
+              <div class="budget-big-val num ${gb.remainingCents < 0 ? "neg" : "pos"}">
+                ${
+                  gb.remainingCents < 0
+                    ? "+" + escapeHtml(this.fmtAmount(-gb.remainingCents)) + " dépassé"
+                    : escapeHtml(this.fmtAmount(gb.remainingCents)) + " restants"
+                }
+              </div>
+              <span class="badge ${
+                gb.status === "over"
+                  ? "badge-over"
+                  : gb.status === "warn"
+                  ? "badge-warn"
+                  : "badge-ok"
+              }">${gb.pctRaw}%</span>
+            </div>
+            <div class="progress-track">
+              <div class="progress-fill" style="width:${gb.pctBar}%;background:${barColor}"></div>
+            </div>
+            <div class="cat-foot num">
+              <span>Dépensé : ${escapeHtml(this.fmtAmount(gb.spentCents))}</span>
+              <span>Plafond : ${escapeHtml(this.fmtAmount(gb.capCents, { compact: true }))}</span>
+            </div>
+          `
+          : `<div class="card-sub">Aucun plafond défini — dépensé : <strong class="num">${escapeHtml(
+              this.fmtAmount(totalSpentCents)
+            )}</strong></div>`
+      }
+    `;
+
+    document
+      .getElementById("editGlobalBudgetBtn")
+      ?.addEventListener("click", () => openGlobalBudgetModal(this));
+
+    // 2. Catégories
     document.getElementById("addCategoryBtn").classList.toggle("hidden", !canWrite);
     document.getElementById("addRecurringBtn").classList.toggle("hidden", !canWrite);
     document.getElementById("generateDueBtn").classList.toggle("hidden", !canWrite);
@@ -1348,39 +1407,62 @@ class SplitPulseApp {
     const catEl = document.getElementById("manageBudgetsList");
     catEl.innerHTML = budgets.length
       ? budgets
-          .map(
-            (c) => `
-          <div class="cat-item status-${c.status}">
-            <div class="cat-top">
-              <div class="cat-label-wrap">
-                <span class="swatch" style="background:${escapeHtml(c.color)}"></span>
-                <span>${escapeHtml(c.label)}</span>
-              </div>
-              <div class="btn-row" style="align-items:center">
-                <span class="num" style="font-size:0.86rem">
-                  ${escapeHtml(formatCents(c.spentCents, cur))} / ${
-              c.budgetCents > 0 ? escapeHtml(formatCents(c.budgetCents, cur, { compact: true })) : "∞"
+          .map((c) => {
+            const cBar =
+              c.status === "over"
+                ? "var(--red)"
+                : c.status === "warn"
+                ? "var(--amber)"
+                : c.color;
+            return `
+            <div class="cat-item status-${c.status}">
+              <div class="cat-top">
+                <div class="cat-label-wrap">
+                  <span class="swatch" style="background:${escapeHtml(c.color)}"></span>
+                  <span>${escapeHtml(c.label)}</span>
+                </div>
+                <div class="btn-row" style="align-items:center">
+                  <span class="num" style="font-size:0.86rem">
+                    <strong>${escapeHtml(this.fmtAmount(c.spentCents))}</strong>${
+              c.budgetCents > 0
+                ? ` <span style="color:var(--muted)">/ ${escapeHtml(
+                    this.fmtAmount(c.budgetCents, { compact: true })
+                  )}</span>`
+                : ""
             }
-                </span>
+                  </span>
+                  ${
+                    canWrite
+                      ? `<button type="button" class="btn btn-sm" data-edit-cat="${escapeHtml(
+                          c.id
+                        )}">Éditer</button>`
+                      : ""
+                  }
+                </div>
+              </div>
+              ${
+                c.budgetCents > 0
+                  ? `<div class="progress-track">
+                      <div class="progress-fill" style="width:${c.pctBar}%;background:${cBar}"></div>
+                    </div>`
+                  : ""
+              }
+              <div class="cat-foot">
+                <span>${c.budgetCents > 0 ? `${c.pctRaw}%` : "Libre"}</span>
                 ${
-                  canWrite
-                    ? `<button type="button" class="btn btn-sm" data-edit-cat="${escapeHtml(
-                        c.id
-                      )}">Éditer</button>`
+                  c.budgetCents > 0
+                    ? `<span class="num ${c.remainingCents < 0 ? "neg" : ""}">${
+                        c.remainingCents < 0
+                          ? "+" + escapeHtml(this.fmtAmount(-c.remainingCents))
+                          : "Reste " + escapeHtml(this.fmtAmount(c.remainingCents))
+                      }</span>`
                     : ""
                 }
               </div>
-            </div>
-            <div class="cat-foot">
-              <span>Alerte dès ${c.threshold}%${c.hint ? " • " + escapeHtml(c.hint) : ""}</span>
-              <span class="${c.status === "over" ? "neg" : c.status === "warn" ? "warn" : ""}">
-                ${c.budgetCents > 0 ? `${c.pctRaw}% consommé` : "Suivi libre"}
-              </span>
-            </div>
-          </div>`
-          )
+            </div>`;
+          })
           .join("")
-      : `<div class="empty-state">Aucune catégorie. Ajoutez-en une pour suivre vos enveloppes.</div>`;
+      : `<div class="empty-state">Aucune catégorie</div>`;
 
     catEl.querySelectorAll("[data-edit-cat]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -1389,14 +1471,14 @@ class SplitPulseApp {
       });
     });
 
-    // Dépenses récurrentes
+    // 3. Récurrents
     const recEl = document.getElementById("recurringList");
     const totalDue = recurring.reduce((s, r) => s + getDueOccurrences(r).length, 0);
     document.getElementById("generateDueBtn").textContent =
-      totalDue > 0 ? `Générer (${totalDue} due${totalDue > 1 ? "s" : ""})` : "Vérifier échéances";
+      totalDue > 0 ? `Générer (${totalDue})` : "Générer";
 
-    if (recurring.length === 0) {
-      recEl.innerHTML = `<div class="empty-state">Aucune dépense récurrente configurée (ex. loyer mensuel, pass Navigo, abonnements).</div>`;
+    if (!recurring.length) {
+      recEl.innerHTML = `<div class="empty-state">Aucune dépense récurrente</div>`;
     } else {
       recEl.innerHTML = recurring
         .map((r) => {
@@ -1416,8 +1498,8 @@ class SplitPulseApp {
                 }
               </div>
               <div class="exp-meta">
-                <span>Payé par ${escapeHtml(payer)}</span>
-                <span>• Prochaine : ${escapeHtml(formatDateFR(r.next_due_date))}</span>
+                <span>${escapeHtml(payer)}</span>
+                <span>• ${escapeHtml(formatDateFR(r.next_due_date))}</span>
               </div>
             </div>
             <div class="exp-right">
@@ -1440,145 +1522,81 @@ class SplitPulseApp {
     }
   }
 
-  renderGroupAndAudit() {
+  renderGroup() {
     const { group, members, auditLogs } = this.data;
     const isAdmin = this.isAdmin();
     const myRole = this.getMyRole();
-    const cur = group.base_currency || "CHF";
 
     document.getElementById("groupInviteCode").textContent = group.invite_code || "--------";
     document.getElementById("myRoleBadge").textContent = ROLE_LABELS[myRole] || myRole;
-    document.getElementById("rotateInviteCodeBtn").classList.toggle("hidden", !isAdmin || this.isDemoMode);
+    document
+      .getElementById("rotateInviteCodeBtn")
+      .classList.toggle("hidden", !isAdmin || this.isDemoMode);
     document.getElementById("addMemberBtn").classList.toggle("hidden", !isAdmin);
-    document.getElementById("importLegacyBtn").classList.toggle("hidden", !this.canWrite() || this.isDemoMode);
+    document
+      .getElementById("importLegacyBtn")
+      .classList.toggle("hidden", !this.canWrite() || this.isDemoMode);
 
     document.getElementById("accountEmailLabel").textContent = this.isDemoMode
-      ? "Mode démo hors-ligne actif (non connecté à Supabase Auth)"
-      : `Connecté en tant que : ${this.session?.user?.email || ""} (${this.getDefaultDisplayName()})`;
+      ? "Mode démo local"
+      : `${this.session?.user?.email || ""}`;
 
-    // Liste membres & rôles
     const memEl = document.getElementById("membersManageList");
     memEl.innerHTML = members
       .map((m) => {
         const isMe = !this.isDemoMode && m.user_id === this.session?.user?.id;
+        const canEdit = isAdmin || isMe || this.isDemoMode;
         return `
         <div class="transfer-card">
           <div class="member-ident">
             <span class="avatar-dot" style="background:${escapeHtml(m.color)}"></span>
             <div>
               <div class="member-name">${escapeHtml(m.display_name)} ${
-          isMe ? `<span class="badge badge-accent">Vous</span>` : ""
-        } ${!m.user_id ? `<span class="badge badge-muted">Invité</span>` : ""}</div>
-              <div class="card-sub">Bourse initiale : ${escapeHtml(
-                formatCents(m.initial_grant_cents || 0, cur)
-              )}</div>
+          isMe ? `<span class="badge badge-accent">Toi</span>` : ""
+        }</div>
+              <div class="card-sub num">
+                ${escapeHtml(ROLE_LABELS[m.role] || m.role)}${
+          m.initial_grant_cents > 0
+            ? ` • Bourse ${escapeHtml(this.fmtAmount(m.initial_grant_cents, { compact: true }))}`
+            : ""
+        }
+              </div>
             </div>
           </div>
-          <div class="btn-row" style="align-items:center">
-            ${
-              isAdmin
-                ? `<select class="role-select" data-member-id="${escapeHtml(
-                    m.id
-                  )}" style="width:auto;min-height:36px;padding:6px 10px;font-size:14px">
-                    <option value="admin" ${m.role === "admin" ? "selected" : ""}>Admin</option>
-                    <option value="member" ${m.role === "member" ? "selected" : ""}>Membre</option>
-                    <option value="viewer" ${m.role === "viewer" ? "selected" : ""}>Lecture seule</option>
-                  </select>
-                  <button type="button" class="btn btn-sm" data-edit-grant="${escapeHtml(
-                    m.id
-                  )}">Bourse</button>
-                  ${
-                    !isMe
-                      ? `<button type="button" class="btn btn-danger btn-sm" data-del-member="${escapeHtml(
-                          m.id
-                        )}">Retirer</button>`
-                      : ""
-                  }`
-                : `<span class="badge badge-muted">${escapeHtml(ROLE_LABELS[m.role] || m.role)}</span>`
-            }
-          </div>
+          ${
+            canEdit
+              ? `<button type="button" class="btn btn-sm" data-edit-member="${escapeHtml(
+                  m.id
+                )}">Modifier</button>`
+              : ""
+          }
         </div>`;
       })
       .join("");
 
-    memEl.querySelectorAll(".role-select").forEach((sel) => {
-      sel.addEventListener("change", async (e) => {
-        const memberId = sel.dataset.memberId;
-        const newRole = e.target.value;
-        try {
-          if (this.isDemoMode) demoStore.updateMemberRole(memberId, newRole);
-          else await sbApi.updateMemberRole(memberId, newRole);
-          await this.refreshActiveGroup({ silent: true });
-          this.toast("Rôle mis à jour !");
-        } catch (err) {
-          this.toast(formatErrorMessage(err), true);
-          this.renderGroupAndAudit();
-        }
+    memEl.querySelectorAll("[data-edit-member]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const m = members.find((x) => x.id === btn.dataset.editMember);
+        if (m) openMemberProfileModal(this, m);
       });
     });
 
-    memEl.querySelectorAll("[data-edit-grant]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const m = members.find((x) => x.id === btn.dataset.editGrant);
-        if (!m) return;
-        const raw = prompt(
-          `Bourse / budget individuel de ${m.display_name} (${cur}) :`,
-          ((m.initial_grant_cents || 0) / 100).toFixed(2)
-        );
-        if (raw === null) return;
-        const cents = Math.max(0, parseAmountToCents(raw));
-        try {
-          if (this.isDemoMode) demoStore.updateMemberGrant(group.id, m.id, cents);
-          else await sbApi.updateMemberGrant(group.id, m.id, cents);
-          await this.refreshActiveGroup({ silent: true });
-          this.toast("Bourse mise à jour !");
-        } catch (err) {
-          this.toast(formatErrorMessage(err), true);
-        }
-      });
-    });
-
-    memEl.querySelectorAll("[data-del-member]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const m = members.find((x) => x.id === btn.dataset.delMember);
-        if (!m) return;
-        if (
-          !confirm(
-            `Retirer « ${m.display_name} » du groupe ? (Impossible s'il est encore lié à des dépenses.)`
-          )
-        ) {
-          return;
-        }
-        try {
-          if (this.isDemoMode) demoStore.removeMember(group.id, m);
-          else await sbApi.removeMember(group.id, m);
-          await this.refreshActiveGroup({ silent: true });
-          this.toast("Membre retiré.");
-        } catch (err) {
-          this.toast(formatErrorMessage(err), true);
-        }
-      });
-    });
-
-    // Journal d'audit
     const auditEl = document.getElementById("auditLogList");
     if (!auditLogs.length) {
-      auditEl.innerHTML = `<div class="empty-state">Aucune entrée dans le journal d'activité.</div>`;
+      auditEl.innerHTML = `<div class="empty-state">Aucune activité</div>`;
     } else {
       auditEl.innerHTML = auditLogs
-        .slice(0, 40)
+        .slice(0, 25)
         .map(
           (log) => `
         <div class="audit-item">
           <div class="audit-top">
-            <span>${escapeHtml(log.summary || `${log.action} ${log.entity_type}`)}</span>
+            <span>${escapeHtml(log.summary || `${log.action}`)}</span>
             <span class="badge badge-muted">${escapeHtml(log.action)}</span>
           </div>
-          <div class="audit-meta">
-            Par ${escapeHtml(log.actor_name || "Membre")} • ${escapeHtml(
+          <div class="audit-meta">${escapeHtml(log.actor_name || "Membre")} • ${escapeHtml(
             formatDateTimeFR(log.created_at)
-          )}
-          </div>
+          )}</div>
         </div>`
         )
         .join("");
@@ -1586,6 +1604,6 @@ class SplitPulseApp {
   }
 }
 
-const app = new SplitPulseApp();
-window.__splitPulseApp = app;
+const app = new LifeApp();
+window.__lifeApp = app;
 app.init();

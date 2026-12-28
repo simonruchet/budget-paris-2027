@@ -690,3 +690,129 @@ export function getDueOccurrences(rule, asOfDate = getLocalISODate()) {
   }
   return dates;
 }
+
+/**
+ * Convertit un montant d'affichage entre CHF et EUR (ou toute devise supportée)
+ * en centimes entiers, sans jamais modifier les montants stockés en base.
+ * @param {number} cents
+ * @param {string} baseCurrency
+ * @param {string} displayCurrency
+ * @param {number} eurToChfRate taux de référence (1 EUR = X CHF)
+ */
+export function convertDisplayCents(
+  cents,
+  baseCurrency,
+  displayCurrency,
+  eurToChfRate = 0.932
+) {
+  const from = (baseCurrency || "CHF").toUpperCase();
+  const to = (displayCurrency || from).toUpperCase();
+  if (from === to) return Math.trunc(Number(cents) || 0);
+  const rate = Number(eurToChfRate) > 0 ? Number(eurToChfRate) : 0.932;
+  if (from === "EUR" && to === "CHF") {
+    return convertToGroupCents(cents, rate, "EUR", "CHF");
+  }
+  if (from === "CHF" && to === "EUR") {
+    return convertToGroupCents(cents, Number((1 / rate).toFixed(6)), "CHF", "EUR");
+  }
+  return Math.trunc(Number(cents) || 0);
+}
+
+/**
+ * Calcule l'état du budget général (plafond total du groupe).
+ */
+export function computeGlobalBudgetStatus(globalBudgetCents, totalSpentCents, thresholdPct = 80) {
+  const cap = Math.max(0, Math.trunc(Number(globalBudgetCents) || 0));
+  const spent = Math.max(0, Math.trunc(Number(totalSpentCents) || 0));
+  const remainingCents = cap - spent;
+  const pctRaw = cap > 0 ? Math.round((spent * 100) / cap) : 0;
+
+  let status = "neutral";
+  if (cap > 0) {
+    if (spent > cap) status = "over";
+    else if (pctRaw >= thresholdPct) status = "warn";
+    else status = "ok";
+  }
+
+  return {
+    capCents: cap,
+    spentCents: spent,
+    remainingCents,
+    pctRaw,
+    pctBar: Math.min(100, pctRaw),
+    status,
+  };
+}
+
+/**
+ * Filtre et trie les dépenses avec séparation stricte :
+ * - Filtre Personne(s) indépendant (multi-sélection de member_id sur le payeur)
+ * - Filtre Catégorie indépendant (category_id ou "__none__")
+ * - Recherche texte libre + tri
+ */
+export function filterExpenses({
+  expenses = [],
+  selectedMemberIds = [],
+  selectedCategoryId = "all",
+  searchQuery = "",
+  sortBy = "date_desc",
+  memberById = new Map(),
+  categoryById = new Map(),
+}) {
+  const memberSet = new Set(selectedMemberIds);
+  const q = String(searchQuery || "").trim().toLowerCase();
+
+  let list = expenses.filter((exp) => {
+    if (memberSet.size > 0 && !memberSet.has(exp.payer_member_id)) {
+      return false;
+    }
+    if (selectedCategoryId && selectedCategoryId !== "all") {
+      if (selectedCategoryId === "__none__") {
+        if (exp.category_id) return false;
+      } else if (exp.category_id !== selectedCategoryId) {
+        return false;
+      }
+    }
+    if (q) {
+      const cat = categoryById.get(exp.category_id);
+      const payer = memberById.get(exp.payer_member_id);
+      const hay = [
+        exp.title,
+        exp.notes,
+        exp.orig_currency,
+        cat?.label,
+        cat?.short_label,
+        payer?.display_name,
+      ]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  list = [...list].sort((a, b) => {
+    if (sortBy === "date_asc") {
+      return String(a.expense_date).localeCompare(String(b.expense_date));
+    }
+    if (sortBy === "amount_desc") {
+      return Number(b.amount_group_cents) - Number(a.amount_group_cents);
+    }
+    if (sortBy === "amount_asc") {
+      return Number(a.amount_group_cents) - Number(b.amount_group_cents);
+    }
+    return (
+      String(b.expense_date).localeCompare(String(a.expense_date)) ||
+      String(b.created_at || "").localeCompare(String(a.created_at || ""))
+    );
+  });
+
+  const subtotalCents = list.reduce(
+    (sum, e) => sum + Math.trunc(Number(e.amount_group_cents) || 0),
+    0
+  );
+
+  return { items: list, subtotalCents };
+}
+

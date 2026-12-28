@@ -1,11 +1,14 @@
 import {
   parseAmountToCents,
   convertToGroupCents,
+  convertDisplayCents,
   formatCents,
   computeSplits,
   computeMemberBalances,
   computeMinimalSettlements,
   computeCategoryBudgets,
+  computeGlobalBudgetStatus,
+  filterExpenses,
   advanceRecurringDate,
   getDueOccurrences,
 } from "../js/finance.js";
@@ -183,6 +186,43 @@ assertEq(
 // 12. Formatage
 assertEq(formatCents(123456, "CHF"), "1'234.56 CHF", "Format CHF");
 assertEq(formatCents(-505, "EUR"), "-5.05 €", "Format negative EUR");
+
+// 13. Conversion d'affichage CHF <-> EUR (sans modifier les montants stockés)
+assertEq(convertDisplayCents(10000, "EUR", "CHF", 0.932), 9320, "100.00 EUR -> 93.20 CHF display");
+assertEq(convertDisplayCents(9320, "CHF", "EUR", 0.932), 10000, "93.20 CHF -> 100.00 EUR display");
+assertEq(convertDisplayCents(5000, "CHF", "CHF", 0.932), 5000, "CHF -> CHF identity");
+
+// 14. Budget général (ok / warn / over / neutral)
+assertEq(computeGlobalBudgetStatus(100000, 50000).status, "ok", "Global budget 50% ok");
+assertEq(computeGlobalBudgetStatus(100000, 85000).status, "warn", "Global budget 85% warn");
+assertEq(computeGlobalBudgetStatus(100000, 105000).status, "over", "Global budget 105% over");
+assertEq(computeGlobalBudgetStatus(100000, 105000).remainingCents, -5000, "Global budget remaining -50.00");
+assertEq(computeGlobalBudgetStatus(0, 25000).status, "neutral", "No cap -> neutral");
+
+// 15. Filtres strictement séparés Personne(s) × Catégorie
+const sampleExps = [
+  { id: "x1", title: "Loyer", payer_member_id: "simon", category_id: "logement", expense_date: "2027-01-01", amount_group_cents: 200000 },
+  { id: "x2", title: "Courses", payer_member_id: "jade", category_id: "nourriture", expense_date: "2027-01-02", amount_group_cents: 5500 },
+  { id: "x3", title: "Resto", payer_member_id: "simon", category_id: "nourriture", expense_date: "2027-01-03", amount_group_cents: 4500 },
+  { id: "x4", title: "Concert", payer_member_id: "leo", category_id: "sorties", expense_date: "2027-01-04", amount_group_cents: 3000 },
+];
+
+const fJade = filterExpenses({ expenses: sampleExps, selectedMemberIds: ["jade"], selectedCategoryId: "all" });
+assertEq(fJade.items.map((e) => e.id), ["x2"], "Filter person Jade only");
+assertEq(fJade.subtotalCents, 5500, "Subtotal Jade only");
+
+const fBoth = filterExpenses({ expenses: sampleExps, selectedMemberIds: ["simon", "jade"], selectedCategoryId: "all" });
+assertEq(fBoth.items.length, 3, "Filter Simon + Jade excludes Leo");
+
+const fBothFood = filterExpenses({ expenses: sampleExps, selectedMemberIds: ["simon", "jade"], selectedCategoryId: "nourriture" });
+assertEq(fBothFood.items.map((e) => e.id), ["x3", "x2"], "Combined (Simon + Jade) x Nourriture");
+assertEq(fBothFood.subtotalCents, 10000, "Subtotal combined exact 100.00");
+
+const fSimonFood = filterExpenses({ expenses: sampleExps, selectedMemberIds: ["simon"], selectedCategoryId: "nourriture" });
+assertEq(fSimonFood.items.map((e) => e.id), ["x3"], "Combined Simon x Nourriture");
+
+const fCatOnly = filterExpenses({ expenses: sampleExps, selectedMemberIds: [], selectedCategoryId: "logement" });
+assertEq(fCatOnly.items.map((e) => e.id), ["x1"], "Category Logement only");
 
 print(`Finance tests: ${passed} passed, ${failed} failed`);
 if (failed > 0) {

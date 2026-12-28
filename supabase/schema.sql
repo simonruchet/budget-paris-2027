@@ -27,12 +27,17 @@ CREATE TABLE IF NOT EXISTS public.groups (
   name TEXT NOT NULL CHECK (char_length(trim(name)) BETWEEN 1 AND 80),
   description TEXT NOT NULL DEFAULT '',
   base_currency TEXT NOT NULL DEFAULT 'CHF' CHECK (base_currency ~ '^[A-Z]{3}$'),
+  global_budget_cents BIGINT NOT NULL DEFAULT 0 CHECK (global_budget_cents >= 0),
   invite_code TEXT NOT NULL UNIQUE DEFAULT UPPER(SUBSTRING(REPLACE(gen_random_uuid()::TEXT, '-', '') FROM 1 FOR 8)),
   created_by UUID NOT NULL REFERENCES auth.users(id) ON DELETE RESTRICT,
   version INTEGER NOT NULL DEFAULT 1,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- Migration idempotente si la table groups existait déjà sans global_budget_cents
+ALTER TABLE public.groups
+  ADD COLUMN IF NOT EXISTS global_budget_cents BIGINT NOT NULL DEFAULT 0;
 
 CREATE TABLE IF NOT EXISTS public.group_members (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -108,6 +113,7 @@ CREATE TABLE IF NOT EXISTS public.expenses (
   fx_rate NUMERIC(14, 6) NOT NULL DEFAULT 1 CHECK (fx_rate > 0),
   amount_group_cents BIGINT NOT NULL CHECK (amount_group_cents > 0),
   split_mode TEXT NOT NULL DEFAULT 'equal' CHECK (split_mode IN ('equal', 'exact', 'percentage', 'weights', 'single')),
+  color TEXT,
   notes TEXT NOT NULL DEFAULT '',
   receipt_path TEXT,
   recurring_id UUID REFERENCES public.recurring_expenses(id) ON DELETE SET NULL,
@@ -117,6 +123,10 @@ CREATE TABLE IF NOT EXISTS public.expenses (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- Migration idempotente si la table expenses existait déjà sans color
+ALTER TABLE public.expenses
+  ADD COLUMN IF NOT EXISTS color TEXT;
 
 CREATE INDEX IF NOT EXISTS idx_expenses_group_date ON public.expenses (group_id, expense_date DESC, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_expenses_category ON public.expenses (category_id);
@@ -340,8 +350,14 @@ BEGIN
     'Admin'
   );
 
-  INSERT INTO public.groups (name, description, base_currency, created_by)
-  VALUES (TRIM(p_name), COALESCE(TRIM(p_description), ''), UPPER(TRIM(p_base_currency)), v_uid)
+  INSERT INTO public.groups (name, description, base_currency, global_budget_cents, created_by)
+  VALUES (
+    TRIM(p_name),
+    COALESCE(TRIM(p_description), ''),
+    UPPER(TRIM(p_base_currency)),
+    CASE WHEN p_preset = 'paris2027' THEN 1039800 ELSE 0 END,
+    v_uid
+  )
   RETURNING * INTO v_group;
 
   INSERT INTO public.group_members (group_id, user_id, display_name, role, color, initial_grant_cents)
@@ -511,7 +527,52 @@ BEGIN
 END;
 $$;
 
+-- 4.3b Mise à jour du budget général du groupe (admin ou membre)
+CREATE OR REPLACE FUNCTION public.update_group_global_budget(
+  p_group_id UUID,
+  p_global_budget_cents BIGINT
+)
+RETURNS public.groups
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_group public.groups;
+BEGIN
+  IF NOT public.has_group_role(p_group_id, ARRAY['admin', 'member']) THEN
+    RAISE EXCEPTION 'FORBIDDEN: Droits insuffisants pour modifier le budget général.';
+  END IF;
+
+  IF p_global_budget_cents < 0 THEN
+    RAISE EXCEPTION 'INVALID_AMOUNT: Le budget général ne peut pas être négatif.';
+  END IF;
+
+  UPDATE public.groups
+  SET global_budget_cents = p_global_budget_cents,
+      version = version + 1
+  WHERE id = p_group_id
+  RETURNING * INTO v_group;
+
+  INSERT INTO public.audit_logs (group_id, actor_user_id, actor_name, entity_type, entity_id, action, summary, after_data)
+  VALUES (
+    p_group_id,
+    auth.uid(),
+    public.get_actor_display_name(p_group_id),
+    'group',
+    p_group_id,
+    'update',
+    'Budget général mis à jour',
+    jsonb_build_object('global_budget_cents', p_global_budget_cents)
+  );
+
+  RETURN v_group;
+END;
+$$;
+
 -- 4.4 Upsert atomique d'une dépense + ses splits avec contrôle de version optimiste + audit
+DROP FUNCTION IF EXISTS public.upsert_expense_with_splits(UUID, UUID, INTEGER, TEXT, UUID, UUID, DATE, BIGINT, TEXT, NUMERIC, BIGINT, TEXT, TEXT, TEXT, BOOLEAN, UUID, JSONB);
+
 CREATE OR REPLACE FUNCTION public.upsert_expense_with_splits(
   p_group_id UUID,
   p_expense_id UUID DEFAULT NULL,
@@ -529,7 +590,8 @@ CREATE OR REPLACE FUNCTION public.upsert_expense_with_splits(
   p_receipt_path TEXT DEFAULT NULL,
   p_clear_receipt BOOLEAN DEFAULT FALSE,
   p_recurring_id UUID DEFAULT NULL,
-  p_splits JSONB DEFAULT '[]'::JSONB
+  p_splits JSONB DEFAULT '[]'::JSONB,
+  p_color TEXT DEFAULT NULL
 )
 RETURNS public.expenses
 LANGUAGE plpgsql
@@ -588,12 +650,12 @@ BEGIN
     INSERT INTO public.expenses (
       group_id, title, category_id, payer_member_id, expense_date,
       amount_orig_cents, orig_currency, fx_rate, amount_group_cents,
-      split_mode, notes, receipt_path, recurring_id, version, created_by, updated_by
+      split_mode, color, notes, receipt_path, recurring_id, version, created_by, updated_by
     )
     VALUES (
       p_group_id, TRIM(p_title), p_category_id, p_payer_member_id, p_expense_date,
       p_amount_orig_cents, UPPER(TRIM(p_orig_currency)), p_fx_rate, p_amount_group_cents,
-      p_split_mode, COALESCE(TRIM(p_notes), ''), p_receipt_path, p_recurring_id, 1, v_uid, v_uid
+      p_split_mode, NULLIF(TRIM(COALESCE(p_color, '')), ''), COALESCE(TRIM(p_notes), ''), p_receipt_path, p_recurring_id, 1, v_uid, v_uid
     )
     RETURNING * INTO v_result;
   ELSE
@@ -626,6 +688,7 @@ BEGIN
         fx_rate = p_fx_rate,
         amount_group_cents = p_amount_group_cents,
         split_mode = p_split_mode,
+        color = NULLIF(TRIM(COALESCE(p_color, '')), ''),
         notes = COALESCE(TRIM(p_notes), ''),
         receipt_path = CASE
           WHEN p_clear_receipt THEN NULL
@@ -1206,7 +1269,8 @@ GRANT EXECUTE ON FUNCTION public.has_group_role(UUID, TEXT[]) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.create_group_with_defaults(TEXT, TEXT, TEXT, TEXT, TEXT) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.join_group_by_code(TEXT, TEXT, UUID) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.rotate_invite_code(UUID) TO authenticated;
-GRANT EXECUTE ON FUNCTION public.upsert_expense_with_splits(UUID, UUID, INTEGER, TEXT, UUID, UUID, DATE, BIGINT, TEXT, NUMERIC, BIGINT, TEXT, TEXT, TEXT, BOOLEAN, UUID, JSONB) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.update_group_global_budget(UUID, BIGINT) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.upsert_expense_with_splits(UUID, UUID, INTEGER, TEXT, UUID, UUID, DATE, BIGINT, TEXT, NUMERIC, BIGINT, TEXT, TEXT, TEXT, BOOLEAN, UUID, JSONB, TEXT) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.delete_expense_with_audit(UUID, INTEGER) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.create_settlement_with_audit(UUID, UUID, UUID, BIGINT, DATE, TEXT) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.delete_settlement_with_audit(UUID) TO authenticated;

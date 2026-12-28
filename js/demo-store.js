@@ -28,9 +28,10 @@ function buildInitialDemoData() {
     groups: [
       {
         id: groupId,
-        name: "Paris 2027 • Simon, Jade & amis (Démo)",
-        description: "29 déc. 2026 – 10 avr. 2027 • 43 Rue de Chabrol",
+        name: "Paris 2027 • Simon & Jade",
+        description: "43 Rue de Chabrol",
         base_currency: "CHF",
+        global_budget_cents: 1039800,
         invite_code: "DEMO2027",
         created_by: "demo-user",
         version: 1,
@@ -159,7 +160,8 @@ function buildInitialDemoData() {
         fx_rate: 0.932,
         amount_group_cents: 31688,
         split_mode: "equal",
-        notes: "Exemple multi-devises avec exclusion de Léo",
+        color: null,
+        notes: "TGV aller-retour",
         receipt_path: null,
         version: 1,
         created_at: new Date().toISOString(),
@@ -301,6 +303,7 @@ export const demoStore = {
       name: name.trim(),
       description: description || "",
       base_currency: baseCurrency || "CHF",
+      global_budget_cents: 0,
       invite_code: Math.random().toString(36).slice(2, 10).toUpperCase(),
       created_by: "demo-user",
       version: 1,
@@ -362,6 +365,7 @@ export const demoStore = {
         fx_rate: payload.fxRate,
         amount_group_cents: payload.amountGroupCents,
         split_mode: payload.splitMode,
+        color: payload.color || null,
         notes: payload.notes || "",
         version: (exp.version || 1) + 1,
       });
@@ -388,6 +392,7 @@ export const demoStore = {
         fx_rate: payload.fxRate,
         amount_group_cents: payload.amountGroupCents,
         split_mode: payload.splitMode,
+        color: payload.color || null,
         notes: payload.notes || "",
         receipt_path: null,
         version: 1,
@@ -536,11 +541,28 @@ export const demoStore = {
     saveDemo(db);
   },
 
-  updateMemberGrant(groupId, memberId, cents) {
+  updateMemberProfile(groupId, memberId, { displayName, color, initialGrantCents }) {
     const db = loadDemo();
     const m = db.members.find((x) => x.id === memberId && x.group_id === groupId);
-    if (m) m.initial_grant_cents = cents;
+    if (m) {
+      if (displayName && displayName.trim()) m.display_name = displayName.trim();
+      if (color) m.color = color;
+      if (initialGrantCents !== undefined) m.initial_grant_cents = Math.max(0, Math.trunc(initialGrantCents));
+    }
     saveDemo(db);
+    return m;
+  },
+
+  updateMemberGrant(groupId, memberId, cents) {
+    return this.updateMemberProfile(groupId, memberId, { initialGrantCents: cents });
+  },
+
+  updateGroupGlobalBudget(groupId, globalBudgetCents) {
+    const db = loadDemo();
+    const g = db.groups.find((x) => x.id === groupId);
+    if (g) g.global_budget_cents = Math.max(0, Math.trunc(globalBudgetCents));
+    saveDemo(db);
+    return g;
   },
 
   removeMember(groupId, member) {

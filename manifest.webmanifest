@@ -1,15 +1,15 @@
 {
-  "name": "SplitPulse • Budget collaboratif",
-  "short_name": "SplitPulse",
-  "description": "Gestion de budget collaboratif temps réel, multi-devises et partage de dépenses avancé.",
+  "name": "Life",
+  "short_name": "Life",
+  "description": "Dépenses partagées et budget simple à plusieurs.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait-primary",
-  "background_color": "#090b10",
-  "theme_color": "#090b10",
+  "background_color": "#0b0d12",
+  "theme_color": "#0b0d12",
   "lang": "fr",
-  "categories": ["finance", "productivity", "utilities"],
+  "categories": ["finance", "lifestyle", "utilities"],
   "icons": [
     {
       "src": "./icons/icon-192.png",

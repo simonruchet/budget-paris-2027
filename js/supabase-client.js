@@ -157,6 +157,30 @@ export async function updateGroupSettings(groupId, patch) {
   return data;
 }
 
+export async function updateGroupGlobalBudget(groupId, globalBudgetCents) {
+  const sb = getSupabaseClient();
+  const { data, error } = await sb.rpc("update_group_global_budget", {
+    p_group_id: groupId,
+    p_global_budget_cents: globalBudgetCents,
+  });
+  if (error) {
+    // Fallback si la RPC n'est pas encore déployée côté SQL
+    const msg = String(error.message || "");
+    if (msg.includes("update_group_global_budget") || msg.includes("42883")) {
+      const fb = await sb
+        .from("groups")
+        .update({ global_budget_cents: globalBudgetCents })
+        .eq("id", groupId)
+        .select()
+        .single();
+      if (fb.error) throw fb.error;
+      return fb.data;
+    }
+    throw error;
+  }
+  return data;
+}
+
 export async function deleteGroup(groupId) {
   const sb = getSupabaseClient();
   const { error } = await sb.from("groups").delete().eq("id", groupId);
@@ -192,17 +216,35 @@ export async function updateMemberRole(memberId, newRole) {
   return data;
 }
 
-export async function updateMemberGrant(groupId, memberId, initialGrantCents) {
+export async function updateMemberProfile(groupId, memberId, { displayName, color, initialGrantCents }) {
   const sb = getSupabaseClient();
+  const patch = {};
+  if (displayName !== undefined && displayName.trim()) patch.display_name = displayName.trim();
+  if (color !== undefined) patch.color = color;
+  if (initialGrantCents !== undefined) patch.initial_grant_cents = Math.max(0, Math.trunc(initialGrantCents));
+
   const { data, error } = await sb
     .from("group_members")
-    .update({ initial_grant_cents: initialGrantCents })
+    .update(patch)
     .eq("id", memberId)
     .eq("group_id", groupId)
     .select()
     .single();
   if (error) throw error;
+  await logAudit(
+    groupId,
+    "member",
+    memberId,
+    "update",
+    `Profil de ${data.display_name} mis à jour`,
+    null,
+    patch
+  );
   return data;
+}
+
+export async function updateMemberGrant(groupId, memberId, initialGrantCents) {
+  return updateMemberProfile(groupId, memberId, { initialGrantCents });
 }
 
 export async function removeMember(groupId, member) {
@@ -297,7 +339,7 @@ export async function fetchGroupData(groupId) {
 
 export async function saveExpense(payload) {
   const sb = getSupabaseClient();
-  const { data, error } = await sb.rpc("upsert_expense_with_splits", {
+  const baseArgs = {
     p_group_id: payload.groupId,
     p_expense_id: payload.expenseId || null,
     p_expected_version: payload.expectedVersion ?? null,
@@ -315,7 +357,20 @@ export async function saveExpense(payload) {
     p_clear_receipt: Boolean(payload.clearReceipt),
     p_recurring_id: payload.recurringId || null,
     p_splits: payload.splits,
+  };
+
+  let { data, error } = await sb.rpc("upsert_expense_with_splits", {
+    ...baseArgs,
+    p_color: payload.color || null,
   });
+
+  // Fallback transparent si le schéma SQL v2.1 (p_color) n'a pas encore été ré-exécuté
+  if (error && String(error.message || "").includes("p_color")) {
+    const retry = await sb.rpc("upsert_expense_with_splits", baseArgs);
+    data = retry.data;
+    error = retry.error;
+  }
+
   if (error) throw error;
   return data;
 }

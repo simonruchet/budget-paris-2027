@@ -3,9 +3,10 @@ export const SUPABASE_URL = "https://pkyaxlagvfttdjhaizir.supabase.co";
 export const SUPABASE_ANON_KEY =
   "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InBreWF4bGFndmZ0dGRqaGFpemlyIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTY5MDQxNjYsImV4cCI6MjExMjQ4MDE2Nn0.D2MoCpGLHGrrIzG6AWwqIg9xzqJArkhMPCncC0x7Y0k";
 
-export const APP_VERSION = "2.0.0";
-export const LOCAL_PREFS_KEY = "splitpulse_prefs_v2";
-export const DEMO_STATE_KEY = "splitpulse_demo_state_v2";
+export const APP_NAME = "Life";
+export const APP_VERSION = "2.1.0";
+export const LOCAL_PREFS_KEY = "life_prefs_v2";
+export const DEMO_STATE_KEY = "life_demo_state_v2";
 export const LEGACY_STORAGE_KEY = "paris_2027_simon_jade_v2";
 
 export const CURRENCIES = [
@@ -51,12 +52,14 @@ export const ROLE_LABELS = {
 };
 
 export const SPLIT_MODE_LABELS = {
-  equal: "Parts égales",
-  percentage: "Pourcentages (%)",
-  weights: "Parts pondérées",
-  exact: "Montants fixes",
-  single: "Imputé à 1 pers.",
+  equal: "Égal",
+  percentage: "%",
+  weights: "Parts",
+  exact: "Fixe",
+  single: "Pour 1 pers.",
 };
+
+export const QUICK_CURRENCIES = ["CHF", "EUR"];
 
 export const FREQUENCY_LABELS = {
   weekly: "Hebdomadaire",

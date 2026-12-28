@@ -8,33 +8,98 @@ import {
 import {
   parseAmountToCents,
   convertToGroupCents,
+  convertDisplayCents,
   formatCents,
   getLocalISODate,
   computeSplits,
 } from "./finance.js";
 import {
   escapeHtml,
+  haptic,
   compressReceiptFile,
   formatErrorMessage,
 } from "./utils.js";
 
 const modalRoot = () => document.getElementById("modalRoot");
+const sheetPanel = () => document.getElementById("sheetPanel");
 const modalTitle = () => document.getElementById("modalTitle");
 const modalBody = () => document.getElementById("modalBody");
 
 export function closeModal() {
   modalRoot().classList.add("hidden");
+  sheetPanel().classList.remove("full-mobile");
+  document.body.classList.remove("sheet-open");
   modalBody().innerHTML = "";
 }
 
-export function openModal(title, htmlContent) {
+export function openModal(title, htmlContent, { fullMobile = false } = {}) {
   modalTitle().textContent = title;
   modalBody().innerHTML = htmlContent;
+  sheetPanel().classList.toggle("full-mobile", fullMobile);
   modalRoot().classList.remove("hidden");
+  document.body.classList.add("sheet-open");
+}
+
+function renderColorPickerHtml(selectedColor, { allowAuto = false, idPrefix = "cp" } = {}) {
+  const dots = MEMBER_COLORS.slice(0, 8)
+    .map(
+      (hex) =>
+        `<button type="button" class="color-dot-btn ${
+          selectedColor === hex ? "active" : ""
+        }" data-color-pick="${hex}" style="background:${hex}" aria-label="Couleur ${hex}"></button>`
+    )
+    .join("");
+
+  return `
+    <div class="color-palette" id="${idPrefix}Palette">
+      ${
+        allowAuto
+          ? `<button type="button" class="color-reset-btn ${
+              !selectedColor ? "active" : ""
+            }" data-color-pick="">Auto</button>`
+          : ""
+      }
+      ${dots}
+      <input type="color" class="color-native-input" id="${idPrefix}Custom" value="${escapeHtml(
+    selectedColor || "#6ea8fe"
+  )}" title="Autre couleur" />
+    </div>
+  `;
+}
+
+function bindColorPicker(idPrefix, initialColor, onChange) {
+  let current = initialColor || "";
+  const wrap = document.getElementById(`${idPrefix}Palette`);
+  const native = document.getElementById(`${idPrefix}Custom`);
+  if (!wrap) return () => current;
+
+  const syncActive = () => {
+    wrap.querySelectorAll("[data-color-pick]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.colorPick === current);
+    });
+  };
+
+  wrap.querySelectorAll("[data-color-pick]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      haptic(8);
+      current = btn.dataset.colorPick;
+      if (current && native) native.value = current;
+      syncActive();
+      if (onChange) onChange(current);
+    });
+  });
+
+  native?.addEventListener("input", (e) => {
+    current = e.target.value;
+    syncActive();
+    if (onChange) onChange(current);
+  });
+
+  return () => current;
 }
 
 // ============================================================================
-// MODALE : CRÉER / ÉDITER UNE DÉPENSE (Splits avancés, Multi-devises, Justificatif)
+// TIROIR PLEIN ÉCRAN : AJOUTER / MODIFIER UNE DÉPENSE
 // ============================================================================
 
 export function openExpenseModal(app, existingExpense = null) {
@@ -42,6 +107,7 @@ export function openExpenseModal(app, existingExpense = null) {
   const canWrite = app.canWrite();
   const isEdit = Boolean(existingExpense);
   const baseCur = group.base_currency || "CHF";
+  const prefCur = app.displayCurrency || baseCur;
 
   const existingSplits = isEdit
     ? splits.filter((s) => s.expense_id === existingExpense.id)
@@ -52,14 +118,20 @@ export function openExpenseModal(app, existingExpense = null) {
   const myMember = app.getMyMember();
   const defaultPayerId =
     existingExpense?.payer_member_id || myMember?.id || members[0]?.id || "";
-  const defaultOrigCur = existingExpense?.orig_currency || baseCur;
-  const defaultFxRate = existingExpense?.fx_rate ?? getSuggestedFxRate(defaultOrigCur, baseCur);
+  const defaultOrigCur = existingExpense?.orig_currency || prefCur;
+  const defaultFxRate =
+    existingExpense?.fx_rate ??
+    (defaultOrigCur === "EUR" && baseCur === "CHF"
+      ? app.displayFxRate
+      : defaultOrigCur === "CHF" && baseCur === "EUR"
+      ? Number((1 / app.displayFxRate).toFixed(6))
+      : getSuggestedFxRate(defaultOrigCur, baseCur));
   const defaultAmountStr = isEdit
     ? (existingExpense.amount_orig_cents / 100).toFixed(2)
     : "";
   const defaultDate = existingExpense?.expense_date || getLocalISODate();
+  let selectedColor = existingExpense?.color || "";
 
-  // État local des participants dans le formulaire
   const participantState = members.map((m) => {
     const sp = existingSplitMap.get(m.id);
     if (isEdit) {
@@ -98,7 +170,9 @@ export function openExpenseModal(app, existingExpense = null) {
 
   let singleTargetId =
     currentMode === "single"
-      ? existingSplits[0]?.member_id || members.find((m) => m.id !== defaultPayerId)?.id || members[0]?.id
+      ? existingSplits[0]?.member_id ||
+        members.find((m) => m.id !== defaultPayerId)?.id ||
+        members[0]?.id
       : members.find((m) => m.id !== defaultPayerId)?.id || members[0]?.id;
 
   let clearReceiptFlag = false;
@@ -138,27 +212,56 @@ export function openExpenseModal(app, existingExpense = null) {
     .join("");
 
   const html = `
-    <form id="expenseModalForm" class="form-grid">
-      ${
-        isEdit
-          ? `<div class="field full" style="flex-direction:row;justify-content:space-between;align-items:center">
-              <span class="badge badge-muted">Version serveur v${existingExpense.version || 1}</span>
-              ${
-                existingExpense.recurring_id
-                  ? `<span class="badge badge-accent">Issue d'une récurrence</span>`
-                  : ""
-              }
-            </div>`
-          : ""
-      }
+    <form id="expenseModalForm" class="form-stack">
+      <div class="amount-hero-wrap">
+        <input
+          type="text"
+          inputmode="decimal"
+          class="amount-hero-input num"
+          id="mExpAmount"
+          value="${escapeHtml(defaultAmountStr)}"
+          placeholder="0.00"
+          required
+          ${!canWrite ? "disabled" : ""}
+        />
+        <select id="mExpCurrency" style="width:94px;font-weight:800" ${
+          !canWrite ? "disabled" : ""
+        }>${curOptions}</select>
+      </div>
 
-      <div class="field full">
-        <label for="mExpTitle">Titre de la dépense</label>
+      <div class="field ${defaultOrigCur === baseCur ? "hidden" : ""}" id="mFxWrap">
+        <label for="mExpFxRate">Taux figé (1 <span id="mFxFromLabel">${escapeHtml(
+          defaultOrigCur
+        )}</span> → ${escapeHtml(baseCur)})</label>
+        <div class="amount-row">
+          <input type="text" inputmode="decimal" id="mExpFxRate" value="${escapeHtml(
+            String(defaultFxRate)
+          )}" ${!canWrite ? "disabled" : ""} />
+          <span class="badge badge-accent num" id="mConvertedPreview">0.00 ${escapeHtml(
+            baseCur
+          )}</span>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="mExpTitle">Titre</label>
         <input type="text" id="mExpTitle" value="${escapeHtml(
           existingExpense?.title || ""
-        )}" placeholder="Ex: Courses Lidl, Concert, Navigo, Dîner…" required ${
+        )}" placeholder="Courses, resto, Navigo…" required ${!canWrite ? "disabled" : ""} />
+      </div>
+
+      <div class="form-grid">
+        <div class="field">
+          <label for="mExpPayer">Payé par</label>
+          <select id="mExpPayer" ${!canWrite ? "disabled" : ""}>${payerOptions}</select>
+        </div>
+
+        <div class="field">
+          <label for="mExpDate">Date</label>
+          <input type="date" id="mExpDate" value="${escapeHtml(defaultDate)}" required ${
     !canWrite ? "disabled" : ""
   } />
+        </div>
       </div>
 
       <div class="field">
@@ -167,96 +270,71 @@ export function openExpenseModal(app, existingExpense = null) {
       </div>
 
       <div class="field">
-        <label for="mExpDate">Date</label>
-        <input type="date" id="mExpDate" value="${escapeHtml(defaultDate)}" required ${
-    !canWrite ? "disabled" : ""
-  } />
-      </div>
-
-      <div class="field">
-        <label for="mExpAmount">Montant payé</label>
-        <div class="amount-row">
-          <input type="text" inputmode="decimal" id="mExpAmount" value="${escapeHtml(
-            defaultAmountStr
-          )}" placeholder="0.00" required ${!canWrite ? "disabled" : ""} />
-          <select id="mExpCurrency" ${!canWrite ? "disabled" : ""}>${curOptions}</select>
-        </div>
-      </div>
-
-      <div class="field">
-        <label for="mExpPayer">Payé par</label>
-        <select id="mExpPayer" ${!canWrite ? "disabled" : ""}>${payerOptions}</select>
-      </div>
-
-      <div class="field full ${defaultOrigCur === baseCur ? "hidden" : ""}" id="mFxWrap">
-        <label for="mExpFxRate">Taux figé à la transaction (1 <span id="mFxFromLabel">${escapeHtml(
-          defaultOrigCur
-        )}</span> = ? ${escapeHtml(baseCur)})</label>
-        <div class="amount-row">
-          <input type="text" inputmode="decimal" id="mExpFxRate" value="${escapeHtml(
-            String(defaultFxRate)
-          )}" ${!canWrite ? "disabled" : ""} />
-          <div class="badge badge-accent num" id="mConvertedPreview" style="justify-content:center">0.00 ${escapeHtml(
-            baseCur
-          )}</div>
-        </div>
-      </div>
-
-      <div class="field full">
-        <label>Mode de répartition</label>
+        <label>Répartition</label>
         <div class="split-mode-pills" id="mSplitModePills">${modePills}</div>
         <div id="mSplitEditorContainer"></div>
         <div class="split-summary-box" id="mSplitSummary"></div>
       </div>
 
-      <div class="field full">
-        <label for="mExpNotes">Notes (optionnel)</label>
-        <textarea id="mExpNotes" placeholder="Détails, lieu, référence…" ${
-          !canWrite ? "disabled" : ""
-        }>${escapeHtml(existingExpense?.notes || "")}</textarea>
+      ${
+        canWrite
+          ? `<div class="field">
+              <label>Couleur de la dépense</label>
+              ${renderColorPickerHtml(selectedColor, { allowAuto: true, idPrefix: "expColor" })}
+            </div>`
+          : ""
+      }
+
+      <div class="field">
+        <label for="mExpNotes">Note</label>
+        <input type="text" id="mExpNotes" value="${escapeHtml(
+          existingExpense?.notes || ""
+        )}" placeholder="Optionnel" ${!canWrite ? "disabled" : ""} />
       </div>
 
-      <div class="field full">
-        <label>Justificatif (photo ou PDF, max 5 Mo)</label>
+      <div class="field">
+        <label>Justificatif</label>
         <div id="mReceiptArea" class="btn-row" style="align-items:center">
           ${
             existingExpense?.receipt_path
-              ? `<button type="button" class="btn btn-sm" id="mViewReceiptBtn">Voir le justificatif</button>
+              ? `<button type="button" class="btn btn-sm" id="mViewReceiptBtn">Ouvrir</button>
                  ${
                    canWrite
                      ? `<button type="button" class="btn btn-danger btn-sm" id="mRemoveReceiptBtn">Retirer</button>`
                      : ""
                  }`
-              : `<span class="card-sub">Aucun justificatif attaché</span>`
+              : `<span class="card-sub">Aucun</span>`
           }
         </div>
         ${
           canWrite && !app.isDemoMode
-            ? `<input type="file" id="mExpReceiptFile" accept="image/*,application/pdf" style="margin-top:6px" />`
-            : app.isDemoMode
-            ? `<span class="card-sub">L'upload Supabase Storage est actif une fois connecté à Supabase.</span>`
+            ? `<input type="file" id="mExpReceiptFile" accept="image/*,application/pdf" style="margin-top:4px" />`
             : ""
         }
       </div>
 
       ${
         canWrite
-          ? `<div class="field full btn-row" style="margin-top:6px">
-              <button type="submit" class="btn btn-primary" style="flex:1" id="mSaveExpBtn">
-                ${isEdit ? "Enregistrer les modifications" : "Ajouter la dépense"}
+          ? `<div class="btn-row" style="margin-top:6px">
+              <button type="submit" class="btn btn-primary" style="flex:1;min-height:50px" id="mSaveExpBtn">
+                ${isEdit ? "Enregistrer" : "Ajouter"}
               </button>
               ${
                 isEdit
-                  ? `<button type="button" class="btn btn-danger" id="mDeleteExpBtn">Supprimer</button>`
+                  ? `<button type="button" class="btn btn-danger" style="min-height:50px" id="mDeleteExpBtn">Supprimer</button>`
                   : ""
               }
             </div>`
-          : `<div class="field full"><span class="card-sub">Mode lecture seule : aucune modification autorisée.</span></div>`
+          : ""
       }
     </form>
   `;
 
-  openModal(isEdit ? "Détail / Modifier la dépense" : "Nouvelle dépense", html);
+  openModal(isEdit ? "Dépense" : "Nouvelle dépense", html, { fullMobile: true });
+
+  const getPickedColor = bindColorPicker("expColor", selectedColor, (c) => {
+    selectedColor = c;
+  });
 
   const form = document.getElementById("expenseModalForm");
   const amountInput = document.getElementById("mExpAmount");
@@ -277,9 +355,8 @@ export function openExpenseModal(app, existingExpense = null) {
   }
 
   function buildSplitResult() {
-    const totalCents = getGroupTotalCents();
     return computeSplits({
-      totalCents,
+      totalCents: getGroupTotalCents(),
       mode: currentMode,
       participants: participantState,
       payerMemberId: payerSelect.value,
@@ -298,90 +375,9 @@ export function openExpenseModal(app, existingExpense = null) {
     }
   }
 
-  function renderSplitEditor() {
-    if (currentMode === "single") {
-      const opts = members
-        .map(
-          (m) =>
-            `<option value="${escapeHtml(m.id)}" ${
-              m.id === singleTargetId ? "selected" : ""
-            }>${escapeHtml(m.display_name)}</option>`
-        )
-        .join("");
-      splitContainer.innerHTML = `
-        <div class="field" style="margin-top:8px">
-          <label for="mSingleTarget">100 % de la dépense imputé à :</label>
-          <select id="mSingleTarget" ${!canWrite ? "disabled" : ""}>${opts}</select>
-        </div>
-      `;
-      document.getElementById("mSingleTarget")?.addEventListener("change", (e) => {
-        singleTargetId = e.target.value;
-        refreshSplitPreview();
-      });
-      refreshSplitPreview();
-      return;
-    }
-
-    const showInput = currentMode !== "equal";
-    const unitHint =
-      currentMode === "percentage" ? "%" : currentMode === "weights" ? "part" : baseCur;
-
-    splitContainer.innerHTML = `
-      <div class="split-rows">
-        ${participantState
-          .map(
-            (p, idx) => `
-          <div class="split-participant ${!p.included ? "excluded" : ""}" data-pidx="${idx}">
-            <input type="checkbox" class="split-inc-cb" data-pidx="${idx}" ${
-              p.included ? "checked" : ""
-            } ${!canWrite ? "disabled" : ""} />
-            <div class="member-ident">
-              <span class="avatar-dot" style="background:${escapeHtml(p.color)}"></span>
-              <span class="member-name">${escapeHtml(p.name)}</span>
-            </div>
-            ${
-              showInput
-                ? `<div style="display:flex;align-items:center;gap:4px">
-                    <input type="text" inputmode="decimal" class="split-val-input" data-pidx="${idx}" value="${escapeHtml(
-                      p.value
-                    )}" ${!p.included || !canWrite ? "disabled" : ""} />
-                    <span class="card-sub">${escapeHtml(unitHint)}</span>
-                  </div>`
-                : `<span></span>`
-            }
-            <div class="split-share-preview num" id="mSharePrev-${idx}">—</div>
-          </div>
-        `
-          )
-          .join("")}
-      </div>
-    `;
-
-    splitContainer.querySelectorAll(".split-inc-cb").forEach((cb) => {
-      cb.addEventListener("change", (e) => {
-        const idx = Number(e.target.dataset.pidx);
-        participantState[idx].included = e.target.checked;
-        if (currentMode === "percentage") {
-          rebalancePercentages();
-        }
-        renderSplitEditor();
-      });
-    });
-
-    splitContainer.querySelectorAll(".split-val-input").forEach((inp) => {
-      inp.addEventListener("input", (e) => {
-        const idx = Number(e.target.dataset.pidx);
-        participantState[idx].value = e.target.value;
-        refreshSplitPreview();
-      });
-    });
-
-    refreshSplitPreview();
-  }
-
   function rebalancePercentages() {
     const active = participantState.filter((p) => p.included);
-    if (active.length === 0) return;
+    if (!active.length) return;
     const baseBp = Math.floor(10000 / active.length);
     const remBp = 10000 - baseBp * active.length;
     active.forEach((p, idx) => {
@@ -393,7 +389,7 @@ export function openExpenseModal(app, existingExpense = null) {
   function rebalanceExact() {
     const total = getGroupTotalCents();
     const active = participantState.filter((p) => p.included);
-    if (active.length === 0 || total <= 0) return;
+    if (!active.length || total <= 0) return;
     const eq = computeSplits({
       totalCents: total,
       mode: "equal",
@@ -415,31 +411,108 @@ export function openExpenseModal(app, existingExpense = null) {
       const el = document.getElementById(`mSharePrev-${idx}`);
       if (el) {
         const cents = shareByMember.get(p.memberId) || 0;
-        el.textContent = p.included ? formatCents(cents, baseCur) : "Exclu";
+        el.textContent = p.included ? formatCents(cents, baseCur) : "—";
       }
     });
 
     if (res.valid) {
       splitSummary.className = "split-summary-box valid";
-      splitSummary.textContent = `✓ Total exact : ${formatCents(
-        getGroupTotalCents(),
-        baseCur
-      )} — ${res.residualRule}`;
+      splitSummary.textContent = `✓ ${formatCents(getGroupTotalCents(), baseCur)}${
+        res.residualCents > 0 ? ` (+${res.residualCents} ct ajusté)` : ""
+      }`;
     } else {
       splitSummary.className = "split-summary-box invalid";
-      splitSummary.textContent = res.error || "Répartition incomplète";
+      splitSummary.textContent = res.error || "Montant requis";
     }
   }
 
-  // Événements changement de mode de split
+  function renderSplitEditor() {
+    if (currentMode === "single") {
+      const opts = members
+        .map(
+          (m) =>
+            `<option value="${escapeHtml(m.id)}" ${
+              m.id === singleTargetId ? "selected" : ""
+            }>${escapeHtml(m.display_name)}</option>`
+        )
+        .join("");
+      splitContainer.innerHTML = `
+        <div class="field" style="margin-top:8px">
+          <label for="mSingleTarget">Imputé à</label>
+          <select id="mSingleTarget" ${!canWrite ? "disabled" : ""}>${opts}</select>
+        </div>
+      `;
+      document.getElementById("mSingleTarget")?.addEventListener("change", (e) => {
+        singleTargetId = e.target.value;
+        refreshSplitPreview();
+      });
+      refreshSplitPreview();
+      return;
+    }
+
+    const showInput = currentMode !== "equal";
+    const unitHint =
+      currentMode === "percentage" ? "%" : currentMode === "weights" ? "×" : baseCur;
+
+    splitContainer.innerHTML = `
+      <div class="split-rows">
+        ${participantState
+          .map(
+            (p, idx) => `
+          <div class="split-participant ${!p.included ? "excluded" : ""}">
+            <input type="checkbox" class="split-inc-cb" data-pidx="${idx}" ${
+              p.included ? "checked" : ""
+            } ${!canWrite ? "disabled" : ""} />
+            <div class="member-ident">
+              <span class="avatar-dot" style="background:${escapeHtml(p.color)}"></span>
+              <span class="member-name">${escapeHtml(p.name)}</span>
+            </div>
+            ${
+              showInput
+                ? `<div style="display:flex;align-items:center;gap:4px">
+                    <input type="text" inputmode="decimal" class="split-val-input" data-pidx="${idx}" value="${escapeHtml(
+                      p.value
+                    )}" ${!p.included || !canWrite ? "disabled" : ""} />
+                    <span class="card-sub">${escapeHtml(unitHint)}</span>
+                  </div>`
+                : `<span></span>`
+            }
+            <div class="split-share-preview num" id="mSharePrev-${idx}">—</div>
+          </div>`
+          )
+          .join("")}
+      </div>
+    `;
+
+    splitContainer.querySelectorAll(".split-inc-cb").forEach((cb) => {
+      cb.addEventListener("change", (e) => {
+        haptic(8);
+        const idx = Number(e.target.dataset.pidx);
+        participantState[idx].included = e.target.checked;
+        if (currentMode === "percentage") rebalancePercentages();
+        renderSplitEditor();
+      });
+    });
+
+    splitContainer.querySelectorAll(".split-val-input").forEach((inp) => {
+      inp.addEventListener("input", (e) => {
+        const idx = Number(e.target.dataset.pidx);
+        participantState[idx].value = e.target.value;
+        refreshSplitPreview();
+      });
+    });
+
+    refreshSplitPreview();
+  }
+
   document.querySelectorAll("#mSplitModePills .split-pill").forEach((btn) => {
     btn.addEventListener("click", () => {
       if (!canWrite) return;
+      haptic(8);
       currentMode = btn.dataset.splitMode;
       document
         .querySelectorAll("#mSplitModePills .split-pill")
         .forEach((b) => b.classList.toggle("active", b === btn));
-
       if (currentMode === "percentage") rebalancePercentages();
       if (currentMode === "exact") rebalanceExact();
       if (currentMode === "weights") {
@@ -452,7 +525,14 @@ export function openExpenseModal(app, existingExpense = null) {
   });
 
   curSelect.addEventListener("change", () => {
-    fxInput.value = String(getSuggestedFxRate(curSelect.value, baseCur));
+    const c = curSelect.value;
+    const rate =
+      c === "EUR" && baseCur === "CHF"
+        ? app.displayFxRate
+        : c === "CHF" && baseCur === "EUR"
+        ? Number((1 / app.displayFxRate).toFixed(6))
+        : getSuggestedFxRate(c, baseCur);
+    fxInput.value = String(rate);
     refreshSplitPreview();
   });
 
@@ -460,12 +540,9 @@ export function openExpenseModal(app, existingExpense = null) {
   fxInput.addEventListener("input", refreshSplitPreview);
   payerSelect.addEventListener("change", refreshSplitPreview);
 
-  // Justificatif
   document.getElementById("mExpReceiptFile")?.addEventListener("change", (e) => {
     pendingReceiptFile = e.target.files?.[0] || null;
-    if (pendingReceiptFile) {
-      clearReceiptFlag = false;
-    }
+    if (pendingReceiptFile) clearReceiptFlag = false;
   });
 
   document.getElementById("mViewReceiptBtn")?.addEventListener("click", async () => {
@@ -480,22 +557,16 @@ export function openExpenseModal(app, existingExpense = null) {
   document.getElementById("mRemoveReceiptBtn")?.addEventListener("click", () => {
     clearReceiptFlag = true;
     pendingReceiptFile = null;
-    document.getElementById("mReceiptArea").innerHTML =
-      `<span class="card-sub">Justificatif sera supprimé à l'enregistrement.</span>`;
+    document.getElementById("mReceiptArea").innerHTML = `<span class="card-sub">Sera retiré</span>`;
   });
 
   document.getElementById("mDeleteExpBtn")?.addEventListener("click", async () => {
-    if (
-      !confirm(
-        `Supprimer définitivement la dépense « ${existingExpense.title} » ? Cette action sera tracée dans le journal.`
-      )
-    ) {
-      return;
-    }
+    if (!confirm(`Supprimer « ${existingExpense.title} » ?`)) return;
     const btn = document.getElementById("mDeleteExpBtn");
     btn.disabled = true;
     try {
       await app.handleDeleteExpense(existingExpense);
+      haptic(18);
       closeModal();
     } catch (err) {
       btn.disabled = false;
@@ -515,7 +586,7 @@ export function openExpenseModal(app, existingExpense = null) {
         ? 1
         : Number(String(fxInput.value).replace(",", "."));
     if (!title || origCents <= 0 || !Number.isFinite(fxRate) || fxRate <= 0) {
-      app.toast("Vérifiez le titre, le montant et le taux de change.", true);
+      app.toast("Vérifie le montant et le titre.", true);
       return;
     }
 
@@ -533,7 +604,6 @@ export function openExpenseModal(app, existingExpense = null) {
     try {
       let receiptPath = null;
       if (pendingReceiptFile && !app.isDemoMode) {
-        saveBtn.textContent = "Envoi du justificatif…";
         const prepared = await compressReceiptFile(pendingReceiptFile);
         receiptPath = await app.uploadReceipt(prepared);
       }
@@ -551,18 +621,18 @@ export function openExpenseModal(app, existingExpense = null) {
         fxRate,
         amountGroupCents: groupCents,
         splitMode: currentMode,
+        color: getPickedColor() || null,
         notes: document.getElementById("mExpNotes").value.trim(),
         receiptPath,
         clearReceipt: clearReceiptFlag,
         splits: splitRes.splits,
       });
 
+      haptic(15);
       closeModal();
     } catch (err) {
       saveBtn.disabled = false;
-      saveBtn.textContent = isEdit
-        ? "Enregistrer les modifications"
-        : "Ajouter la dépense";
+      saveBtn.textContent = isEdit ? "Enregistrer" : "Ajouter";
       app.toast(formatErrorMessage(err), true);
       if (String(err?.message || "").includes("CONFLICT_VERSION")) {
         await app.refreshActiveGroup();
@@ -572,10 +642,322 @@ export function openExpenseModal(app, existingExpense = null) {
   });
 
   renderSplitEditor();
+  if (!isEdit && canWrite) {
+    setTimeout(() => amountInput.focus(), 120);
+  }
 }
 
 // ============================================================================
-// MODALE : CHANGER / CRÉER / REJOINDRE UN GROUPE
+// TIROIR : PROFIL MEMBRE (Pseudo, Couleur, Bourse CHF/EUR, Rôle)
+// ============================================================================
+
+export function openMemberProfileModal(app, member) {
+  const { group } = app.data;
+  const baseCur = group.base_currency || "CHF";
+  const isAdmin = app.isAdmin();
+  const isMe = !app.isDemoMode && member.user_id === app.session?.user?.id;
+  const canEditIdentity = isAdmin || isMe || app.isDemoMode;
+
+  let grantCur = app.displayCurrency || baseCur;
+  const displayedGrant = convertDisplayCents(
+    member.initial_grant_cents || 0,
+    baseCur,
+    grantCur,
+    app.displayFxRate
+  );
+
+  const html = `
+    <form id="memberProfileForm" class="form-stack">
+      <div class="field">
+        <label for="mpName">Pseudo</label>
+        <input type="text" id="mpName" value="${escapeHtml(member.display_name)}" required ${
+    !canEditIdentity ? "disabled" : ""
+  } />
+      </div>
+
+      <div class="field">
+        <label>Couleur</label>
+        ${renderColorPickerHtml(member.color || "#6ea8fe", { allowAuto: false, idPrefix: "mpColor" })}
+      </div>
+
+      <div class="field">
+        <label for="mpGrant">Bourse / cagnotte</label>
+        <div class="amount-row">
+          <input type="text" inputmode="decimal" id="mpGrant" value="${escapeHtml(
+            (displayedGrant / 100).toFixed(2)
+          )}" ${!canEditIdentity ? "disabled" : ""} />
+          <div class="segmented segmented-2" id="mpGrantCurSwitch">
+            <button type="button" class="seg-btn ${grantCur === "CHF" ? "active" : ""}" data-gcur="CHF">CHF</button>
+            <button type="button" class="seg-btn ${grantCur === "EUR" ? "active" : ""}" data-gcur="EUR">EUR</button>
+          </div>
+        </div>
+        <span class="card-sub num" id="mpGrantHint"></span>
+      </div>
+
+      ${
+        isAdmin
+          ? `<div class="field">
+              <label for="mpRole">Rôle</label>
+              <select id="mpRole">
+                <option value="admin" ${member.role === "admin" ? "selected" : ""}>Admin</option>
+                <option value="member" ${member.role === "member" ? "selected" : ""}>Membre</option>
+                <option value="viewer" ${member.role === "viewer" ? "selected" : ""}>Lecture seule</option>
+              </select>
+            </div>`
+          : ""
+      }
+
+      ${
+        canEditIdentity
+          ? `<div class="btn-row" style="margin-top:6px">
+              <button type="submit" class="btn btn-primary" style="flex:1" id="mpSaveBtn">Enregistrer</button>
+              ${
+                isAdmin && !isMe
+                  ? `<button type="button" class="btn btn-danger" id="mpDeleteBtn">Retirer</button>`
+                  : ""
+              }
+            </div>`
+          : ""
+      }
+    </form>
+  `;
+
+  openModal(member.display_name, html);
+
+  const getColor = bindColorPicker("mpColor", member.color || "#6ea8fe");
+  const grantInput = document.getElementById("mpGrant");
+  const grantHint = document.getElementById("mpGrantHint");
+
+  const getGrantInBaseCents = () => {
+    const rawCents = Math.max(0, parseAmountToCents(grantInput.value));
+    return convertDisplayCents(rawCents, grantCur, baseCur, app.displayFxRate);
+  };
+
+  const updateHint = () => {
+    if (grantCur === baseCur) {
+      grantHint.textContent = "";
+    } else {
+      grantHint.textContent = `≈ ${formatCents(getGrantInBaseCents(), baseCur)} enregistré`;
+    }
+  };
+
+  document.querySelectorAll("#mpGrantCurSwitch [data-gcur]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const nextCur = btn.dataset.gcur;
+      if (nextCur === grantCur) return;
+      haptic(8);
+      // Convertir la valeur saisie vers la nouvelle devise pour confort immédiat
+      const curCents = Math.max(0, parseAmountToCents(grantInput.value));
+      const converted = convertDisplayCents(curCents, grantCur, nextCur, app.displayFxRate);
+      grantCur = nextCur;
+      grantInput.value = (converted / 100).toFixed(2);
+      document
+        .querySelectorAll("#mpGrantCurSwitch [data-gcur]")
+        .forEach((b) => b.classList.toggle("active", b === btn));
+      updateHint();
+    });
+  });
+
+  grantInput.addEventListener("input", updateHint);
+  updateHint();
+
+  document.getElementById("mpDeleteBtn")?.addEventListener("click", async () => {
+    if (!confirm(`Retirer ${member.display_name} du groupe ?`)) return;
+    try {
+      await app.handleRemoveMember(member);
+      closeModal();
+    } catch (err) {
+      app.toast(formatErrorMessage(err), true);
+    }
+  });
+
+  document.getElementById("memberProfileForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!canEditIdentity) return;
+    const btn = document.getElementById("mpSaveBtn");
+    btn.disabled = true;
+    try {
+      await app.handleUpdateMemberProfile(member, {
+        displayName: document.getElementById("mpName").value.trim(),
+        color: getColor() || member.color,
+        initialGrantCents: getGrantInBaseCents(),
+        role: isAdmin ? document.getElementById("mpRole").value : member.role,
+      });
+      haptic(12);
+      closeModal();
+    } catch (err) {
+      btn.disabled = false;
+      app.toast(formatErrorMessage(err), true);
+    }
+  });
+}
+
+// ============================================================================
+// TIROIR : AJOUTER UN MEMBRE (Pseudo, Couleur, Bourse CHF/EUR, Rôle)
+// ============================================================================
+
+export function openAddMemberModal(app) {
+  const { group, members } = app.data;
+  const baseCur = group.base_currency || "CHF";
+  const nextColor = MEMBER_COLORS[members.length % MEMBER_COLORS.length];
+  let grantCur = app.displayCurrency || baseCur;
+
+  const html = `
+    <form id="addMemberForm" class="form-stack">
+      <div class="field">
+        <label for="amName">Pseudo</label>
+        <input type="text" id="amName" placeholder="Ex: Jade, Léo…" required />
+      </div>
+
+      <div class="field">
+        <label>Couleur</label>
+        ${renderColorPickerHtml(nextColor, { allowAuto: false, idPrefix: "amColor" })}
+      </div>
+
+      <div class="field">
+        <label for="amGrant">Bourse / cagnotte (optionnel)</label>
+        <div class="amount-row">
+          <input type="text" inputmode="decimal" id="amGrant" value="0.00" />
+          <div class="segmented segmented-2" id="amGrantCurSwitch">
+            <button type="button" class="seg-btn ${grantCur === "CHF" ? "active" : ""}" data-gcur="CHF">CHF</button>
+            <button type="button" class="seg-btn ${grantCur === "EUR" ? "active" : ""}" data-gcur="EUR">EUR</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="amRole">Rôle</label>
+        <select id="amRole">
+          <option value="member">Membre</option>
+          <option value="viewer">Lecture seule</option>
+          <option value="admin">Admin</option>
+        </select>
+      </div>
+
+      <button type="submit" class="btn btn-primary btn-block" id="amSubmitBtn">Ajouter</button>
+    </form>
+  `;
+
+  openModal("Nouveau membre", html);
+  const getColor = bindColorPicker("amColor", nextColor);
+
+  document.querySelectorAll("#amGrantCurSwitch [data-gcur]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      haptic(8);
+      grantCur = btn.dataset.gcur;
+      document
+        .querySelectorAll("#amGrantCurSwitch [data-gcur]")
+        .forEach((b) => b.classList.toggle("active", b === btn));
+    });
+  });
+
+  document.getElementById("addMemberForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const btn = document.getElementById("amSubmitBtn");
+    btn.disabled = true;
+    try {
+      const rawCents = Math.max(0, parseAmountToCents(document.getElementById("amGrant").value));
+      const baseCents = convertDisplayCents(rawCents, grantCur, baseCur, app.displayFxRate);
+      await app.handleAddMember({
+        displayName: document.getElementById("amName").value.trim(),
+        role: document.getElementById("amRole").value,
+        color: getColor() || nextColor,
+        initialGrantCents: baseCents,
+      });
+      haptic(12);
+      closeModal();
+    } catch (err) {
+      btn.disabled = false;
+      app.toast(formatErrorMessage(err), true);
+    }
+  });
+}
+
+// ============================================================================
+// TIROIR : BUDGET GÉNÉRAL (Plafond total en CHF ou EUR)
+// ============================================================================
+
+export function openGlobalBudgetModal(app) {
+  const { group, categories } = app.data;
+  const baseCur = group.base_currency || "CHF";
+  let cur = app.displayCurrency || baseCur;
+  const currentBase = Math.trunc(Number(group.global_budget_cents) || 0);
+  const catSumBase = categories.reduce((s, c) => s + Math.trunc(Number(c.budget_cents) || 0), 0);
+
+  const displayedCurrent = convertDisplayCents(currentBase, baseCur, cur, app.displayFxRate);
+
+  const html = `
+    <form id="globalBudgetForm" class="form-stack">
+      <div class="field">
+        <label for="gbAmount">Plafond global à ne pas dépasser</label>
+        <div class="amount-row">
+          <input type="text" inputmode="decimal" id="gbAmount" value="${escapeHtml(
+            (displayedCurrent / 100).toFixed(2)
+          )}" placeholder="0.00" />
+          <div class="segmented segmented-2" id="gbCurSwitch">
+            <button type="button" class="seg-btn ${cur === "CHF" ? "active" : ""}" data-gbcur="CHF">CHF</button>
+            <button type="button" class="seg-btn ${cur === "EUR" ? "active" : ""}" data-gbcur="EUR">EUR</button>
+          </div>
+        </div>
+        <span class="card-sub">0 = pas de limite globale</span>
+      </div>
+
+      ${
+        catSumBase > 0
+          ? `<button type="button" class="btn btn-sm" id="gbUseCatSumBtn">
+              Utiliser la somme des catégories (${escapeHtml(
+                app.fmtAmount(catSumBase, { compact: true })
+              )})
+            </button>`
+          : ""
+      }
+
+      <button type="submit" class="btn btn-primary btn-block" id="gbSaveBtn">Enregistrer</button>
+    </form>
+  `;
+
+  openModal("Budget général", html);
+
+  const input = document.getElementById("gbAmount");
+  document.querySelectorAll("#gbCurSwitch [data-gbcur]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const nextCur = btn.dataset.gbcur;
+      if (nextCur === cur) return;
+      haptic(8);
+      const valCents = Math.max(0, parseAmountToCents(input.value));
+      input.value = (convertDisplayCents(valCents, cur, nextCur, app.displayFxRate) / 100).toFixed(2);
+      cur = nextCur;
+      document
+        .querySelectorAll("#gbCurSwitch [data-gbcur]")
+        .forEach((b) => b.classList.toggle("active", b === btn));
+    });
+  });
+
+  document.getElementById("gbUseCatSumBtn")?.addEventListener("click", () => {
+    haptic(8);
+    const val = convertDisplayCents(catSumBase, baseCur, cur, app.displayFxRate);
+    input.value = (val / 100).toFixed(2);
+  });
+
+  document.getElementById("globalBudgetForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const btn = document.getElementById("gbSaveBtn");
+    btn.disabled = true;
+    try {
+      const rawCents = Math.max(0, parseAmountToCents(input.value));
+      const baseCents = convertDisplayCents(rawCents, cur, baseCur, app.displayFxRate);
+      await app.handleUpdateGlobalBudget(baseCents);
+      haptic(14);
+      closeModal();
+    } catch (err) {
+      btn.disabled = false;
+      app.toast(formatErrorMessage(err), true);
+    }
+  });
+}
+
+// ============================================================================
+// TIROIR : GROUPES (CHANGER / CRÉER / REJOINDRE)
 // ============================================================================
 
 export function openGroupSwitcherModal(app, initialTab = "list") {
@@ -596,80 +978,74 @@ export function openGroupSwitcherModal(app, initialTab = "list") {
             g.id === activeId ? `<span class="badge badge-accent">Actif</span>` : ""
           }</div>
             <div class="exp-meta">
-              <span>Devise : ${escapeHtml(g.base_currency)}</span>
-              <span>• Code : ${escapeHtml(g.invite_code)}</span>
+              <span>${escapeHtml(g.base_currency)}</span>
+              <span>• ${escapeHtml(g.invite_code)}</span>
             </div>
           </div>
           <span>→</span>
         </button>`
         )
         .join("")
-    : `<div class="empty-state">Aucun groupe pour le moment. Créez-en un ou entrez un code d'invitation.</div>`;
+    : `<div class="empty-state">Aucun groupe</div>`;
 
   const curOpts = CURRENCIES.map(
-    (c) => `<option value="${c.code}">${c.label}</option>`
+    (c) => `<option value="${c.code}">${c.code}</option>`
   ).join("");
 
   const html = `
-    <div class="auth-tabs" style="margin-bottom:14px">
-      <button type="button" class="auth-tab ${initialTab === "list" ? "active" : ""}" data-gs-tab="list">Mes groupes</button>
-      <button type="button" class="auth-tab ${initialTab === "create" ? "active" : ""}" data-gs-tab="create">Créer</button>
-      <button type="button" class="auth-tab ${initialTab === "join" ? "active" : ""}" data-gs-tab="join">Rejoindre</button>
+    <div class="segmented segmented-full" style="margin-bottom:14px">
+      <button type="button" class="seg-btn ${initialTab === "list" ? "active" : ""}" data-gs-tab="list">Groupes</button>
+      <button type="button" class="seg-btn ${initialTab === "create" ? "active" : ""}" data-gs-tab="create">Créer</button>
+      <button type="button" class="seg-btn ${initialTab === "join" ? "active" : ""}" data-gs-tab="join">Rejoindre</button>
     </div>
 
     <div id="gsTabList" class="${initialTab === "list" ? "" : "hidden"}">
       <div class="exp-list">${groupRows}</div>
     </div>
 
-    <form id="gsCreateForm" class="form-grid ${initialTab === "create" ? "" : "hidden"}">
-      <div class="field full">
-        <label for="gsName">Nom du groupe</label>
-        <input type="text" id="gsName" placeholder="Ex: Paris 2027 • Simon & Jade, Ski entre amis…" required />
+    <form id="gsCreateForm" class="form-stack ${initialTab === "create" ? "" : "hidden"}">
+      <div class="field">
+        <label for="gsName">Nom</label>
+        <input type="text" id="gsName" placeholder="Ex: Paris 2027, Coloc, Ski…" required />
       </div>
-      <div class="field full">
-        <label for="gsDesc">Description / dates (optionnel)</label>
-        <input type="text" id="gsDesc" placeholder="Ex: 29 déc. 2026 – 10 avr. 2027 • 43 Rue de Chabrol" />
+      <div class="form-grid">
+        <div class="field">
+          <label for="gsCurrency">Devise de base</label>
+          <select id="gsCurrency">${curOpts}</select>
+        </div>
+        <div class="field">
+          <label for="gsPreset">Modèle</label>
+          <select id="gsPreset">
+            <option value="standard">Standard</option>
+            <option value="paris2027">Paris 2027 (Simon & Jade)</option>
+          </select>
+        </div>
       </div>
       <div class="field">
-        <label for="gsCurrency">Devise principale</label>
-        <select id="gsCurrency">${curOpts}</select>
-      </div>
-      <div class="field">
-        <label for="gsPreset">Modèle de départ</label>
-        <select id="gsPreset">
-          <option value="standard">Budget collaboratif standard</option>
-          <option value="paris2027">Paris 2027 • Simon & Jade (bourses & enveloppes)</option>
-        </select>
-      </div>
-      <div class="field full">
-        <label for="gsCreatorName">Votre prénom affiché dans ce groupe</label>
+        <label for="gsCreatorName">Ton pseudo</label>
         <input type="text" id="gsCreatorName" value="${escapeHtml(
           app.getDefaultDisplayName()
         )}" required />
       </div>
-      <div class="field full">
-        <button type="submit" class="btn btn-primary btn-block" id="gsCreateSubmitBtn">Créer le groupe</button>
-      </div>
+      <button type="submit" class="btn btn-primary btn-block" id="gsCreateSubmitBtn">Créer</button>
     </form>
 
-    <form id="gsJoinForm" class="form-grid ${initialTab === "join" ? "" : "hidden"}">
-      <div class="field full">
-        <label for="gsInviteCode">Code d'invitation (8 caractères)</label>
-        <input type="text" id="gsInviteCode" placeholder="Ex: A1B2C3D4" style="text-transform:uppercase;letter-spacing:0.12em" required />
+    <form id="gsJoinForm" class="form-stack ${initialTab === "join" ? "" : "hidden"}">
+      <div class="field">
+        <label for="gsInviteCode">Code reçu</label>
+        <input type="text" id="gsInviteCode" placeholder="A1B2C3D4" style="text-transform:uppercase;letter-spacing:0.12em" required />
       </div>
-      <div class="field full">
-        <label for="gsJoinName">Votre prénom affiché</label>
+      <div class="field">
+        <label for="gsJoinName">Ton pseudo</label>
         <input type="text" id="gsJoinName" value="${escapeHtml(
           app.getDefaultDisplayName()
         )}" required />
       </div>
-      <div class="field full">
-        <button type="submit" class="btn btn-primary btn-block" id="gsJoinSubmitBtn">Rejoindre le groupe</button>
-      </div>
+      <button type="submit" class="btn btn-primary btn-block" id="gsJoinSubmitBtn">Rejoindre</button>
     </form>
   `;
 
-  openModal("Groupes partagés", html);
+  openModal("Groupes", html);
 
   const tabs = {
     list: document.getElementById("gsTabList"),
@@ -692,15 +1068,14 @@ export function openGroupSwitcherModal(app, initialTab = "list") {
   document.getElementById("gsPreset")?.addEventListener("change", (e) => {
     if (e.target.value === "paris2027") {
       const nameEl = document.getElementById("gsName");
-      const descEl = document.getElementById("gsDesc");
       if (!nameEl.value) nameEl.value = "Paris 2027 • Simon & Jade";
-      if (!descEl.value) descEl.value = "29 déc. 2026 – 10 avr. 2027 • 43 Rue de Chabrol";
       document.getElementById("gsCurrency").value = "CHF";
     }
   });
 
   document.querySelectorAll("[data-select-group]").forEach((btn) => {
     btn.addEventListener("click", async () => {
+      haptic(8);
       closeModal();
       await app.selectGroup(btn.dataset.selectGroup);
     });
@@ -713,11 +1088,12 @@ export function openGroupSwitcherModal(app, initialTab = "list") {
     try {
       await app.handleCreateGroup({
         name: document.getElementById("gsName").value.trim(),
-        description: document.getElementById("gsDesc").value.trim(),
+        description: "",
         baseCurrency: document.getElementById("gsCurrency").value,
         preset: document.getElementById("gsPreset").value,
         creatorName: document.getElementById("gsCreatorName").value.trim(),
       });
+      haptic(14);
       closeModal();
     } catch (err) {
       btn.disabled = false;
@@ -728,7 +1104,7 @@ export function openGroupSwitcherModal(app, initialTab = "list") {
   document.getElementById("gsJoinForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     if (app.isDemoMode) {
-      app.toast("Connectez-vous à Supabase pour rejoindre un groupe par code.", true);
+      app.toast("Connecte-toi pour rejoindre un groupe.", true);
       return;
     }
     const btn = document.getElementById("gsJoinSubmitBtn");
@@ -738,6 +1114,7 @@ export function openGroupSwitcherModal(app, initialTab = "list") {
         document.getElementById("gsInviteCode").value.trim(),
         document.getElementById("gsJoinName").value.trim()
       );
+      haptic(14);
       closeModal();
     } catch (err) {
       btn.disabled = false;
@@ -747,11 +1124,12 @@ export function openGroupSwitcherModal(app, initialTab = "list") {
 }
 
 // ============================================================================
-// MODALE : VALIDER UN REMBOURSEMENT
+// TIROIR : REMBOURSEMENT
 // ============================================================================
 
 export function openSettlementModal(app, preset = null) {
   const { group, members } = app.data;
+  const baseCur = group.base_currency || "CHF";
   const fromId = preset?.fromMemberId || members[0]?.id || "";
   const toId =
     preset?.toMemberId || members.find((m) => m.id !== fromId)?.id || members[0]?.id || "";
@@ -768,50 +1146,46 @@ export function openSettlementModal(app, preset = null) {
       .join("");
 
   const html = `
-    <form id="settlementModalForm" class="form-grid">
-      <div class="field">
-        <label for="stFrom">Payé par (débiteur)</label>
-        <select id="stFrom">${memberOpts(fromId)}</select>
+    <form id="settlementModalForm" class="form-stack">
+      <div class="form-grid">
+        <div class="field">
+          <label for="stFrom">De</label>
+          <select id="stFrom">${memberOpts(fromId)}</select>
+        </div>
+        <div class="field">
+          <label for="stTo">À</label>
+          <select id="stTo">${memberOpts(toId)}</select>
+        </div>
+      </div>
+      <div class="form-grid">
+        <div class="field">
+          <label for="stAmount">Montant (${escapeHtml(baseCur)})</label>
+          <input type="text" inputmode="decimal" id="stAmount" value="${escapeHtml(
+            amtStr
+          )}" placeholder="0.00" required />
+        </div>
+        <div class="field">
+          <label for="stDate">Date</label>
+          <input type="date" id="stDate" value="${escapeHtml(getLocalISODate())}" required />
+        </div>
       </div>
       <div class="field">
-        <label for="stTo">Reçu par (créancier)</label>
-        <select id="stTo">${memberOpts(toId)}</select>
+        <label for="stNote">Note</label>
+        <input type="text" id="stNote" placeholder="TWINT, virement…" />
       </div>
-      <div class="field">
-        <label for="stAmount">Montant (${escapeHtml(group.base_currency)})</label>
-        <input type="text" inputmode="decimal" id="stAmount" value="${escapeHtml(
-          amtStr
-        )}" placeholder="0.00" required />
-      </div>
-      <div class="field">
-        <label for="stDate">Date du virement</label>
-        <input type="date" id="stDate" value="${escapeHtml(getLocalISODate())}" required />
-      </div>
-      <div class="field full">
-        <label for="stNote">Note (ex: TWINT, Revolut, virement IBAN)</label>
-        <input type="text" id="stNote" placeholder="Ex: Virement TWINT" />
-      </div>
-      <div class="field full">
-        <button type="submit" class="btn btn-primary btn-block" id="stSubmitBtn">
-          Valider le remboursement
-        </button>
-      </div>
+      <button type="submit" class="btn btn-primary btn-block" id="stSubmitBtn">Valider ✓</button>
     </form>
   `;
 
-  openModal("Enregistrer un remboursement", html);
+  openModal("Remboursement", html);
 
   document.getElementById("settlementModalForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     const fromMemberId = document.getElementById("stFrom").value;
     const toMemberId = document.getElementById("stTo").value;
     const amountCents = parseAmountToCents(document.getElementById("stAmount").value);
-    if (fromMemberId === toMemberId) {
-      app.toast("Le payeur et le bénéficiaire doivent être différents.", true);
-      return;
-    }
-    if (amountCents <= 0) {
-      app.toast("Le montant doit être positif.", true);
+    if (fromMemberId === toMemberId || amountCents <= 0) {
+      app.toast("Vérifie les membres et le montant.", true);
       return;
     }
     const btn = document.getElementById("stSubmitBtn");
@@ -825,6 +1199,7 @@ export function openSettlementModal(app, preset = null) {
         settlementDate: document.getElementById("stDate").value,
         note: document.getElementById("stNote").value.trim(),
       });
+      haptic(15);
       closeModal();
     } catch (err) {
       btn.disabled = false;
@@ -834,63 +1209,63 @@ export function openSettlementModal(app, preset = null) {
 }
 
 // ============================================================================
-// MODALE : CATÉGORIE / ENVELOPPE BUDGÉTAIRE
+// TIROIR : CATÉGORIE (Couleur + Budget CHF/EUR)
 // ============================================================================
 
 export function openCategoryModal(app, category = null) {
   const { group } = app.data;
+  const baseCur = group.base_currency || "CHF";
   const isEdit = Boolean(category);
-
-  const colorSwatches = MEMBER_COLORS.map(
-    (hex) =>
-      `<option value="${hex}" ${
-        (category?.color || "#6ea8fe") === hex ? "selected" : ""
-      }>${hex}</option>`
-  ).join("");
+  let cur = app.displayCurrency || baseCur;
+  const displayedBudget = convertDisplayCents(
+    category?.budget_cents || 0,
+    baseCur,
+    cur,
+    app.displayFxRate
+  );
 
   const html = `
-    <form id="categoryModalForm" class="form-grid">
-      <div class="field full">
-        <label for="catLabel">Nom de la catégorie</label>
+    <form id="categoryModalForm" class="form-stack">
+      <div class="field">
+        <label for="catLabel">Nom</label>
         <input type="text" id="catLabel" value="${escapeHtml(
           category?.label || ""
-        )}" placeholder="Ex: Restaurants & cafés" required />
+        )}" placeholder="Courses, Sorties…" required />
       </div>
       <div class="field">
-        <label for="catShort">Nom court (filtres)</label>
+        <label for="catShort">Nom court</label>
         <input type="text" id="catShort" value="${escapeHtml(
           category?.short_label || ""
-        )}" placeholder="Ex: Restos" maxlength="24" required />
+        )}" placeholder="Courses" maxlength="24" required />
       </div>
       <div class="field">
-        <label for="catColor">Couleur</label>
-        <input type="color" id="catColor" value="${escapeHtml(
-          category?.color || "#6ea8fe"
-        )}" style="height:44px;padding:4px" />
+        <label>Couleur</label>
+        ${renderColorPickerHtml(category?.color || "#6ea8fe", {
+          allowAuto: false,
+          idPrefix: "catColor",
+        })}
       </div>
       <div class="field">
-        <label for="catBudget">Enveloppe plafond (${escapeHtml(
-          group.base_currency
-        )}, 0 = illimité)</label>
-        <input type="text" inputmode="decimal" id="catBudget" value="${escapeHtml(
-          category ? (category.budget_cents / 100).toFixed(2) : "0.00"
-        )}" />
+        <label for="catBudget">Plafond (0 = illimité)</label>
+        <div class="amount-row">
+          <input type="text" inputmode="decimal" id="catBudget" value="${escapeHtml(
+            (displayedBudget / 100).toFixed(2)
+          )}" />
+          <div class="segmented segmented-2" id="catCurSwitch">
+            <button type="button" class="seg-btn ${cur === "CHF" ? "active" : ""}" data-ccur="CHF">CHF</button>
+            <button type="button" class="seg-btn ${cur === "EUR" ? "active" : ""}" data-ccur="EUR">EUR</button>
+          </div>
+        </div>
       </div>
       <div class="field">
-        <label for="catThreshold">Seuil d'alerte (%)</label>
+        <label for="catThreshold">Alerte à (%)</label>
         <input type="number" id="catThreshold" min="10" max="100" value="${
           category?.alert_threshold_pct ?? 80
         }" />
       </div>
-      <div class="field full">
-        <label for="catHint">Repère / mémo (optionnel)</label>
-        <input type="text" id="catHint" value="${escapeHtml(
-          category?.hint || ""
-        )}" placeholder="Ex: ~66 CHF / pers. / semaine" />
-      </div>
-      <div class="field full btn-row">
+      <div class="btn-row">
         <button type="submit" class="btn btn-primary" style="flex:1" id="catSaveBtn">
-          ${isEdit ? "Mettre à jour" : "Ajouter la catégorie"}
+          ${isEdit ? "Enregistrer" : "Ajouter"}
         </button>
         ${
           isEdit
@@ -901,16 +1276,29 @@ export function openCategoryModal(app, category = null) {
     </form>
   `;
 
-  openModal(isEdit ? "Modifier l'enveloppe" : "Nouvelle enveloppe", html);
+  openModal(isEdit ? "Catégorie" : "Nouvelle catégorie", html);
+
+  const getColor = bindColorPicker("catColor", category?.color || "#6ea8fe");
+  const budgetInput = document.getElementById("catBudget");
+
+  document.querySelectorAll("#catCurSwitch [data-ccur]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const nextCur = btn.dataset.ccur;
+      if (nextCur === cur) return;
+      haptic(8);
+      const cents = Math.max(0, parseAmountToCents(budgetInput.value));
+      budgetInput.value = (
+        convertDisplayCents(cents, cur, nextCur, app.displayFxRate) / 100
+      ).toFixed(2);
+      cur = nextCur;
+      document
+        .querySelectorAll("#catCurSwitch [data-ccur]")
+        .forEach((b) => b.classList.toggle("active", b === btn));
+    });
+  });
 
   document.getElementById("catDelBtn")?.addEventListener("click", async () => {
-    if (
-      !confirm(
-        `Supprimer la catégorie « ${category.label} » ? Les dépenses existantes seront conservées sans catégorie.`
-      )
-    ) {
-      return;
-    }
+    if (!confirm(`Supprimer « ${category.label} » ?`)) return;
     try {
       await app.handleDeleteCategory(category);
       closeModal();
@@ -924,18 +1312,21 @@ export function openCategoryModal(app, category = null) {
     const btn = document.getElementById("catSaveBtn");
     btn.disabled = true;
     try {
+      const rawCents = Math.max(0, parseAmountToCents(budgetInput.value));
+      const baseCents = convertDisplayCents(rawCents, cur, baseCur, app.displayFxRate);
       await app.handleSaveCategory({
         id: category?.id || null,
         label: document.getElementById("catLabel").value.trim(),
         short_label: document.getElementById("catShort").value.trim(),
-        color: document.getElementById("catColor").value,
-        budget_cents: Math.max(0, parseAmountToCents(document.getElementById("catBudget").value)),
+        color: getColor() || "#6ea8fe",
+        budget_cents: baseCents,
         alert_threshold_pct: Math.min(
           100,
           Math.max(10, Number(document.getElementById("catThreshold").value) || 80)
         ),
-        hint: document.getElementById("catHint").value.trim(),
+        hint: category?.hint || "",
       });
+      haptic(12);
       closeModal();
     } catch (err) {
       btn.disabled = false;
@@ -945,14 +1336,14 @@ export function openCategoryModal(app, category = null) {
 }
 
 // ============================================================================
-// MODALE : DÉPENSE RÉCURRENTE
+// TIROIR : DÉPENSE RÉCURRENTE
 // ============================================================================
 
 export function openRecurringModal(app, rule = null) {
   const { group, members, categories } = app.data;
   const isEdit = Boolean(rule);
   const baseCur = group.base_currency || "CHF";
-  const curVal = rule?.orig_currency || baseCur;
+  const curVal = rule?.orig_currency || app.displayCurrency || baseCur;
   const fxVal = rule?.fx_rate ?? getSuggestedFxRate(curVal, baseCur);
 
   const catOpts = [
@@ -992,52 +1383,54 @@ export function openRecurringModal(app, rule = null) {
   );
 
   const html = `
-    <form id="recModalForm" class="form-grid">
-      <div class="field full">
-        <label for="recTitle">Titre de la dépense récurrente</label>
+    <form id="recModalForm" class="form-stack">
+      <div class="field">
+        <label for="recTitle">Titre</label>
         <input type="text" id="recTitle" value="${escapeHtml(
           rule?.title || ""
-        )}" placeholder="Ex: Loyer, Pass Navigo, Abonnement fibre…" required />
+        )}" placeholder="Loyer, Navigo…" required />
       </div>
-      <div class="field">
-        <label for="recCat">Catégorie</label>
-        <select id="recCat">${catOpts}</select>
+      <div class="form-grid">
+        <div class="field">
+          <label for="recCat">Catégorie</label>
+          <select id="recCat">${catOpts}</select>
+        </div>
+        <div class="field">
+          <label for="recPayer">Payé par</label>
+          <select id="recPayer">${payerOpts}</select>
+        </div>
       </div>
-      <div class="field">
-        <label for="recPayer">Payé par</label>
-        <select id="recPayer">${payerOpts}</select>
+      <div class="form-grid">
+        <div class="field">
+          <label for="recAmount">Montant</label>
+          <div class="amount-row">
+            <input type="text" inputmode="decimal" id="recAmount" value="${escapeHtml(
+              rule ? (rule.amount_orig_cents / 100).toFixed(2) : ""
+            )}" placeholder="0.00" required />
+            <select id="recCurrency" style="width:86px">${curOpts}</select>
+          </div>
+        </div>
+        <div class="field">
+          <label for="recFx">Taux → ${escapeHtml(baseCur)}</label>
+          <input type="text" inputmode="decimal" id="recFx" value="${escapeHtml(
+            String(fxVal)
+          )}" />
+        </div>
       </div>
-      <div class="field">
-        <label for="recAmount">Montant</label>
-        <div class="amount-row">
-          <input type="text" inputmode="decimal" id="recAmount" value="${escapeHtml(
-            rule ? (rule.amount_orig_cents / 100).toFixed(2) : ""
-          )}" placeholder="0.00" required />
-          <select id="recCurrency">${curOpts}</select>
+      <div class="form-grid">
+        <div class="field">
+          <label for="recFreq">Fréquence</label>
+          <select id="recFreq">${freqOpts}</select>
+        </div>
+        <div class="field">
+          <label for="recNextDate">Prochaine date</label>
+          <input type="date" id="recNextDate" value="${escapeHtml(
+            rule?.next_due_date || getLocalISODate()
+          )}" required />
         </div>
       </div>
       <div class="field">
-        <label for="recFx">Taux vers ${escapeHtml(baseCur)}</label>
-        <input type="text" inputmode="decimal" id="recFx" value="${escapeHtml(
-          String(fxVal)
-        )}" />
-      </div>
-      <div class="field">
-        <label for="recFreq">Fréquence</label>
-        <select id="recFreq">${freqOpts}</select>
-      </div>
-      <div class="field">
-        <label for="recNextDate">Prochaine échéance</label>
-        <input type="date" id="recNextDate" value="${escapeHtml(
-          rule?.next_due_date || getLocalISODate()
-        )}" required />
-      </div>
-      <div class="field full">
-        <label for="recEndDate">Date de fin (optionnel)</label>
-        <input type="date" id="recEndDate" value="${escapeHtml(rule?.end_date || "")}" />
-      </div>
-      <div class="field full">
-        <label>Participants inclus (parts égales)</label>
+        <label>Participants</label>
         <div class="btn-row">
           ${members
             .map(
@@ -1052,13 +1445,9 @@ export function openRecurringModal(app, rule = null) {
             .join("")}
         </div>
       </div>
-      <div class="field full">
-        <label for="recNotes">Notes</label>
-        <input type="text" id="recNotes" value="${escapeHtml(rule?.notes || "")}" />
-      </div>
-      <div class="field full btn-row">
+      <div class="btn-row">
         <button type="submit" class="btn btn-primary" style="flex:1" id="recSaveBtn">
-          ${isEdit ? "Enregistrer" : "Créer la récurrence"}
+          ${isEdit ? "Enregistrer" : "Créer"}
         </button>
         ${
           isEdit
@@ -1069,7 +1458,7 @@ export function openRecurringModal(app, rule = null) {
     </form>
   `;
 
-  openModal(isEdit ? "Modifier la récurrence" : "Nouvelle dépense récurrente", html);
+  openModal(isEdit ? "Récurrence" : "Nouvelle récurrence", html);
 
   document.getElementById("recCurrency").addEventListener("change", (e) => {
     document.getElementById("recFx").value = String(
@@ -1078,7 +1467,7 @@ export function openRecurringModal(app, rule = null) {
   });
 
   document.getElementById("recDelBtn")?.addEventListener("click", async () => {
-    if (!confirm(`Supprimer la règle récurrente « ${rule.title} » ?`)) return;
+    if (!confirm(`Supprimer « ${rule.title} » ?`)) return;
     try {
       await app.handleDeleteRecurring(rule);
       closeModal();
@@ -1099,7 +1488,7 @@ export function openRecurringModal(app, rule = null) {
       (el) => el.value
     );
     if (amountOrigCents <= 0 || !fxRate || fxRate <= 0 || selectedIds.length === 0) {
-      app.toast("Vérifiez le montant, le taux et les participants.", true);
+      app.toast("Vérifie les champs.", true);
       return;
     }
 
@@ -1122,72 +1511,11 @@ export function openRecurringModal(app, rule = null) {
         })),
         frequency: document.getElementById("recFreq").value,
         next_due_date: document.getElementById("recNextDate").value,
-        end_date: document.getElementById("recEndDate").value || null,
+        end_date: rule?.end_date || null,
         is_active: true,
-        notes: document.getElementById("recNotes").value.trim(),
+        notes: rule?.notes || "",
       });
-      closeModal();
-    } catch (err) {
-      btn.disabled = false;
-      app.toast(formatErrorMessage(err), true);
-    }
-  });
-}
-
-// ============================================================================
-// MODALE : AJOUTER UN MEMBRE INVITÉ (avant qu'il ne crée son compte)
-// ============================================================================
-
-export function openAddMemberModal(app) {
-  const { group, members } = app.data;
-  const nextColor = MEMBER_COLORS[members.length % MEMBER_COLORS.length];
-
-  const html = `
-    <form id="addMemberForm" class="form-grid">
-      <div class="field full">
-        <label for="amName">Prénom / Pseudo</label>
-        <input type="text" id="amName" placeholder="Ex: Jade, Léo, Camille…" required />
-      </div>
-      <div class="field">
-        <label for="amRole">Rôle</label>
-        <select id="amRole">
-          <option value="member">Membre (ajout / édition)</option>
-          <option value="viewer">Lecture seule</option>
-          <option value="admin">Admin</option>
-        </select>
-      </div>
-      <div class="field">
-        <label for="amColor">Couleur</label>
-        <input type="color" id="amColor" value="${nextColor}" style="height:44px;padding:4px" />
-      </div>
-      <div class="field full">
-        <label for="amGrant">Bourse / budget initial individuel (${escapeHtml(
-          group.base_currency
-        )}, optionnel)</label>
-        <input type="text" inputmode="decimal" id="amGrant" value="0.00" />
-      </div>
-      <div class="field full">
-        <button type="submit" class="btn btn-primary btn-block" id="amSubmitBtn">Ajouter le membre</button>
-      </div>
-    </form>
-  `;
-
-  openModal("Ajouter un membre au groupe", html);
-
-  document.getElementById("addMemberForm").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const btn = document.getElementById("amSubmitBtn");
-    btn.disabled = true;
-    try {
-      await app.handleAddMember({
-        displayName: document.getElementById("amName").value.trim(),
-        role: document.getElementById("amRole").value,
-        color: document.getElementById("amColor").value,
-        initialGrantCents: Math.max(
-          0,
-          parseAmountToCents(document.getElementById("amGrant").value)
-        ),
-      });
+      haptic(12);
       closeModal();
     } catch (err) {
       btn.disabled = false;

@@ -7,6 +7,14 @@ export function escapeHtml(value) {
     .replace(/'/g, "&#39;");
 }
 
+export function haptic(ms = 10) {
+  try {
+    if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+      navigator.vibrate(ms);
+    }
+  } catch (_) {}
+}
+
 export function formatDateFR(isoDate) {
   if (!isoDate) return "";
   const parts = String(isoDate).slice(0, 10).split("-");
