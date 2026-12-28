@@ -322,7 +322,7 @@ export async function fetchGroupData(groupId) {
       .select("*")
       .eq("group_id", groupId)
       .order("created_at", { ascending: false })
-      .limit(80),
+      .limit(50),
   ]);
 
   for (const res of [

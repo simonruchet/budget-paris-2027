@@ -624,6 +624,7 @@ export function openExpenseModal(app, existingExpense = null) {
         color: getPickedColor() || null,
         notes: document.getElementById("mExpNotes").value.trim(),
         receiptPath,
+        previousReceiptPath: existingExpense?.receipt_path || null,
         clearReceipt: clearReceiptFlag,
         splits: splitRes.splits,
       });

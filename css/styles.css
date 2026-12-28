@@ -57,6 +57,27 @@ body.sheet-open {
   display: none !important;
 }
 
+/* ---------- Boot / Recovery Screen ---------- */
+.boot-screen {
+  min-height: 100dvh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 16px;
+  background: var(--bg);
+}
+
+.boot-card {
+  width: 100%;
+  max-width: 340px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 22px;
+  padding: 24px 18px;
+  text-align: center;
+  box-shadow: var(--shadow);
+}
+
 /* ---------- Auth Screen ---------- */
 .auth-screen {
   min-height: 100dvh;

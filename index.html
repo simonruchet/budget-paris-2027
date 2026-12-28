@@ -12,9 +12,72 @@
     <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
     <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
     <title>Life</title>
-    <link rel="stylesheet" href="./css/styles.css" />
+    <link rel="stylesheet" href="./css/styles.css?v=5" />
   </head>
   <body>
+    <!-- ÉCRAN DE DÉMARRAGE / RÉCUPÉRATION (empêche tout écran bleu vide) -->
+    <div id="bootLoader" class="boot-screen" role="status" aria-live="polite">
+      <div class="boot-card">
+        <div class="auth-logo-mark" style="margin: 0 auto 12px">L</div>
+        <div id="bootStatusText" style="font-weight: 800; font-size: 1rem">Chargement de Life…</div>
+        <div id="bootErrorDetail" class="card-sub hidden" style="margin-top: 8px; word-break: break-word"></div>
+        <div id="bootRecoveryActions" class="btn-row hidden" style="justify-content: center; margin-top: 14px">
+          <button type="button" class="btn btn-primary btn-sm" onclick="window.__lifeHardReset()">
+            Réparer & recharger
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      window.__lifeBooted = false;
+      window.__lifeHardReset = async function () {
+        try {
+          if ("serviceWorker" in navigator) {
+            var regs = await navigator.serviceWorker.getRegistrations();
+            await Promise.all(regs.map(function (r) { return r.unregister(); }));
+          }
+          if ("caches" in window) {
+            var keys = await caches.keys();
+            await Promise.all(keys.map(function (k) { return caches.delete(k); }));
+          }
+        } catch (_) {}
+        var url = new URL(window.location.href);
+        url.searchParams.set("_r", String(Date.now()));
+        window.location.replace(url.toString());
+      };
+      window.__lifeShowBootError = function (msg) {
+        var el = document.getElementById("bootLoader");
+        if (!el || window.__lifeBooted) return;
+        el.classList.remove("hidden");
+        var st = document.getElementById("bootStatusText");
+        var det = document.getElementById("bootErrorDetail");
+        var act = document.getElementById("bootRecoveryActions");
+        if (st) st.textContent = "Problème de chargement";
+        if (det) {
+          det.textContent = msg || "Le cache de l'appareil semble obsolète ou la connexion est bloquée.";
+          det.classList.remove("hidden");
+        }
+        if (act) act.classList.remove("hidden");
+      };
+      window.addEventListener("error", function (e) {
+        if (!window.__lifeBooted) {
+          window.__lifeShowBootError(e.message || "Erreur au démarrage");
+        }
+      });
+      window.addEventListener("unhandledrejection", function (e) {
+        if (!window.__lifeBooted) {
+          var reason = e.reason && e.reason.message ? e.reason.message : String(e.reason || "Erreur réseau");
+          window.__lifeShowBootError(reason);
+        }
+      });
+      setTimeout(function () {
+        if (!window.__lifeBooted) {
+          window.__lifeShowBootError("Chargement trop long (cache PWA ou réseau lent).");
+        }
+      }, 6500);
+    </script>
+
     <!-- CONNEXION -->
     <main id="authScreen" class="auth-screen hidden">
       <section class="auth-card">
@@ -102,7 +165,11 @@
 
       <div id="schemaErrorBanner" class="banner banner-error hidden">
         <span id="schemaErrorText"></span>
-        <button type="button" class="btn btn-sm" id="retryLoadBtn">Réessayer</button>
+        <div class="btn-row">
+          <button type="button" class="btn btn-sm" id="retryLoadBtn">Réessayer</button>
+          <button type="button" class="btn btn-sm" id="bannerResetCacheBtn">Vider cache</button>
+          <button type="button" class="btn btn-danger btn-sm" id="bannerSignOutBtn">Déconnexion</button>
+        </div>
       </div>
 
       <nav class="desktop-tabs" aria-label="Navigation">
@@ -298,6 +365,7 @@
           </form>
           <div class="btn-row">
             <button type="button" class="btn btn-sm" id="installPwaBtn" style="display: none">Installer Life</button>
+            <button type="button" class="btn btn-sm" id="accountResetCacheBtn">Vider le cache</button>
             <button type="button" class="btn btn-danger btn-sm" id="signOutBtn">Déconnexion</button>
           </div>
         </div>
@@ -340,7 +408,10 @@
 
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
-    <script type="module" src="./js/app.js"></script>
+    <script
+      src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"
+      onerror="var s=document.createElement('script');s.src='https://unpkg.com/@supabase/supabase-js@2/dist/umd/supabase.min.js';document.head.appendChild(s);"
+    ></script>
+    <script type="module" src="./js/app.js?v=5"></script>
   </body>
 </html>

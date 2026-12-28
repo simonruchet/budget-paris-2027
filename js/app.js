@@ -205,19 +205,40 @@ class LifeApp {
   // DÉMARRAGE & ÉVÉNEMENTS
   // ==========================================================================
 
+  async waitForSupabaseSdk(timeoutMs = 3500) {
+    const start = Date.now();
+    while (!window.supabase && Date.now() - start < timeoutMs) {
+      await new Promise((r) => setTimeout(r, 80));
+    }
+  }
+
+  markBooted() {
+    window.__lifeBooted = true;
+    document.getElementById("bootLoader")?.classList.add("hidden");
+  }
+
+  onId(id, event, handler) {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener(event, handler);
+  }
+
   async init() {
     this.bindEvents();
     this.syncCurrencySwitchUI();
-    document.getElementById("displayFxRateInput").value = String(this.displayFxRate);
+    const fxEl = document.getElementById("displayFxRateInput");
+    if (fxEl) fxEl.value = String(this.displayFxRate);
     this.registerServiceWorker();
 
     if (this.pendingInviteCode) {
       const banner = document.getElementById("pendingInviteBanner");
-      banner.textContent = `Code ${this.pendingInviteCode} détecté — connecte-toi pour rejoindre.`;
-      banner.classList.remove("hidden");
+      if (banner) {
+        banner.textContent = `Code ${this.pendingInviteCode} détecté — connecte-toi pour rejoindre.`;
+        banner.classList.remove("hidden");
+      }
     }
 
     try {
+      await this.waitForSupabaseSdk();
       const session = await sbApi.getSession();
       this.session = session;
       sbApi.onAuthStateChange((event, newSession) => {
@@ -256,8 +277,8 @@ class LifeApp {
 
   bindEvents() {
     // Fermeture tiroir
-    document.getElementById("modalCloseBtn").addEventListener("click", closeModal);
-    document.getElementById("modalRoot").addEventListener("click", (e) => {
+    this.onId("modalCloseBtn", "click", closeModal);
+    this.onId("modalRoot", "click", (e) => {
       if (e.target.id === "modalRoot") closeModal();
     });
     document.addEventListener("keydown", (e) => {
@@ -279,7 +300,7 @@ class LifeApp {
     });
 
     // Taux d'affichage 1 EUR = X CHF
-    document.getElementById("displayFxRateInput").addEventListener("change", (e) => {
+    this.onId("displayFxRateInput", "change", (e) => {
       const val = Number(String(e.target.value).replace(",", "."));
       if (val > 0) {
         this.displayFxRate = val;
@@ -298,28 +319,32 @@ class LifeApp {
           .forEach((b) => b.classList.toggle("active", b === btn));
         document
           .getElementById("authNameField")
-          .classList.toggle("hidden", this.authMode === "login");
+          ?.classList.toggle("hidden", this.authMode === "login");
         document
           .getElementById("authPasswordField")
-          .classList.toggle("hidden", this.authMode === "magic");
-        document.getElementById("authPassword").required = this.authMode !== "magic";
-        document.getElementById("authSubmitBtn").textContent =
-          this.authMode === "login"
-            ? "Connexion"
-            : this.authMode === "signup"
-            ? "Créer le compte"
-            : "Envoyer le lien";
-        document.getElementById("authFeedback").classList.add("hidden");
+          ?.classList.toggle("hidden", this.authMode === "magic");
+        const pwdEl = document.getElementById("authPassword");
+        if (pwdEl) pwdEl.required = this.authMode !== "magic";
+        const subBtn = document.getElementById("authSubmitBtn");
+        if (subBtn) {
+          subBtn.textContent =
+            this.authMode === "login"
+              ? "Connexion"
+              : this.authMode === "signup"
+              ? "Créer le compte"
+              : "Envoyer le lien";
+        }
+        document.getElementById("authFeedback")?.classList.add("hidden");
       });
     });
 
-    document.getElementById("authForm").addEventListener("submit", (e) => {
+    this.onId("authForm", "submit", (e) => {
       e.preventDefault();
       this.handleAuthSubmit();
     });
 
-    document.getElementById("enterDemoBtn").addEventListener("click", () => this.enterDemoMode());
-    document.getElementById("exitDemoBtn").addEventListener("click", () => {
+    this.onId("enterDemoBtn", "click", () => this.enterDemoMode());
+    this.onId("exitDemoBtn", "click", () => {
       this.isDemoMode = false;
       this.showAuthScreen();
     });
@@ -336,11 +361,9 @@ class LifeApp {
     });
 
     // Topbar : groupe & bouton de reconnexion/synchro complète
-    document
-      .getElementById("openGroupSwitcherBtn")
-      .addEventListener("click", () => openGroupSwitcherModal(this, "list"));
+    this.onId("openGroupSwitcherBtn", "click", () => openGroupSwitcherModal(this, "list"));
 
-    document.getElementById("syncStatusBtn").addEventListener("click", () => {
+    this.onId("syncStatusBtn", "click", () => {
       haptic(8);
       if (this.isDemoMode) {
         this.toast("Mode démo local");
@@ -349,8 +372,21 @@ class LifeApp {
       }
     });
 
-    document.getElementById("retryLoadBtn").addEventListener("click", () => {
+    this.onId("retryLoadBtn", "click", () => {
       this.bootAuthenticated();
+    });
+    this.onId("bannerResetCacheBtn", "click", () => {
+      if (typeof window.__lifeHardReset === "function") window.__lifeHardReset();
+    });
+    this.onId("accountResetCacheBtn", "click", () => {
+      if (typeof window.__lifeHardReset === "function") window.__lifeHardReset();
+    });
+    this.onId("bannerSignOutBtn", "click", async () => {
+      try {
+        await sbApi.signOut();
+      } catch (_) {}
+      this.session = null;
+      this.showAuthScreen();
     });
 
     const triggerAddExpense = () => {
@@ -362,60 +398,57 @@ class LifeApp {
       haptic(10);
       openExpenseModal(this, null);
     };
-    document.getElementById("homeAddExpBtn").addEventListener("click", triggerAddExpense);
-    document.getElementById("mobileFabAddBtn").addEventListener("click", triggerAddExpense);
+    this.onId("homeAddExpBtn", "click", triggerAddExpense);
+    this.onId("mobileFabAddBtn", "click", triggerAddExpense);
 
-    document
-      .getElementById("emptyCreateGroupBtn")
-      .addEventListener("click", () => openGroupSwitcherModal(this, "create"));
-    document
-      .getElementById("emptyJoinGroupBtn")
-      .addEventListener("click", () => openGroupSwitcherModal(this, "join"));
+    this.onId("emptyCreateGroupBtn", "click", () => openGroupSwitcherModal(this, "create"));
+    this.onId("emptyJoinGroupBtn", "click", () => openGroupSwitcherModal(this, "join"));
 
     // Filtres & recherche dépenses
-    document.getElementById("expenseSearchInput").addEventListener("input", (e) => {
+    this.onId("expenseSearchInput", "input", (e) => {
       this.expenseSearch = e.target.value;
       this.renderExpenses();
     });
-    document.getElementById("expenseSortSelect").addEventListener("change", (e) => {
+    this.onId("expenseSortSelect", "change", (e) => {
       this.expenseSort = e.target.value;
       this.renderExpenses();
     });
-    document.getElementById("clearFiltersBtn").addEventListener("click", () => {
+    this.onId("clearFiltersBtn", "click", () => {
       haptic(8);
       this.selectedMemberIds.clear();
       this.selectedCategoryId = "all";
       this.expenseSearch = "";
-      document.getElementById("expenseSearchInput").value = "";
+      const sEl = document.getElementById("expenseSearchInput");
+      if (sEl) sEl.value = "";
       this.renderExpenses();
     });
 
     // Soldes / Budgets / Récurrents
-    document.getElementById("openManualSettlementBtn").addEventListener("click", () => {
+    this.onId("openManualSettlementBtn", "click", () => {
       if (this.canWrite()) openSettlementModal(this, null);
     });
-    document.getElementById("addCategoryBtn").addEventListener("click", () => {
+    this.onId("addCategoryBtn", "click", () => {
       if (this.canWrite()) openCategoryModal(this, null);
     });
-    document.getElementById("applyStarterTemplateBtn").addEventListener("click", () => {
+    this.onId("applyStarterTemplateBtn", "click", () => {
       this.handleApplyStarterTemplate();
     });
-    document.getElementById("addRecurringBtn").addEventListener("click", () => {
+    this.onId("addRecurringBtn", "click", () => {
       if (this.canWrite()) openRecurringModal(this, null);
     });
-    document.getElementById("generateDueBtn").addEventListener("click", () => {
+    this.onId("generateDueBtn", "click", () => {
       this.handleGenerateAllDueRecurring();
     });
 
     // Groupe → Mon compte (édition rapide pseudo + couleur)
-    document.getElementById("myProfileQuickForm").addEventListener("submit", async (e) => {
+    this.onId("myProfileQuickForm", "submit", async (e) => {
       e.preventDefault();
       const me = this.getMyMember();
       if (!me) return;
-      const pseudo = document.getElementById("myQuickPseudo").value.trim();
+      const pseudo = document.getElementById("myQuickPseudo")?.value.trim();
       if (!pseudo) return;
       const btn = document.getElementById("myQuickProfileSaveBtn");
-      btn.disabled = true;
+      if (btn) btn.disabled = true;
       try {
         await this.handleUpdateMemberProfile(me, {
           displayName: pseudo,
@@ -427,19 +460,19 @@ class LifeApp {
       } catch (err) {
         this.toast(formatErrorMessage(err), true);
       } finally {
-        btn.disabled = false;
+        if (btn) btn.disabled = false;
       }
     });
 
     // Groupe & Exports
-    document.getElementById("copyInviteLinkBtn").addEventListener("click", async () => {
+    this.onId("copyInviteLinkBtn", "click", async () => {
       if (!this.data.group) return;
       const url = `${window.location.origin}${window.location.pathname}?join=${this.data.group.invite_code}`;
       const ok = await copyToClipboard(url);
       haptic(10);
       this.toast(ok ? "Lien copié ✓" : `Code : ${this.data.group.invite_code}`, !ok);
     });
-    document.getElementById("rotateInviteCodeBtn").addEventListener("click", async () => {
+    this.onId("rotateInviteCodeBtn", "click", async () => {
       if (!this.isAdmin() || this.isDemoMode) return;
       if (!confirm("Créer un nouveau code ? L'ancien ne marchera plus.")) return;
       try {
@@ -450,24 +483,24 @@ class LifeApp {
         this.toast(formatErrorMessage(err), true);
       }
     });
-    document.getElementById("addMemberBtn").addEventListener("click", () => {
+    this.onId("addMemberBtn", "click", () => {
       if (!this.isAdmin()) {
         this.toast("Réservé aux admins", true);
         return;
       }
       openAddMemberModal(this);
     });
-    document.getElementById("exportCsvBtn").addEventListener("click", () => {
+    this.onId("exportCsvBtn", "click", () => {
       if (!this.data.group) return;
       exportExpensesCSV(this.data);
       this.toast("CSV téléchargé ✓");
     });
-    document.getElementById("exportJsonBtn").addEventListener("click", () => {
+    this.onId("exportJsonBtn", "click", () => {
       if (!this.data.group) return;
       exportGroupJSON(this.data);
       this.toast("JSON téléchargé ✓");
     });
-    document.getElementById("copyWhatsAppBtn").addEventListener("click", async () => {
+    this.onId("copyWhatsAppBtn", "click", async () => {
       if (!this.data.group) return;
       const balances = computeMemberBalances(
         this.data.members,
@@ -487,7 +520,7 @@ class LifeApp {
       const ok = await copyToClipboard(text);
       this.toast(ok ? "Copié ✓" : "Copie impossible", !ok);
     });
-    document.getElementById("importLegacyBtn").addEventListener("click", async () => {
+    this.onId("importLegacyBtn", "click", async () => {
       if (this.isDemoMode || !this.canWrite()) return;
       if (!confirm("Importer les anciennes dépenses de `paris_expenses` ?")) return;
       try {
@@ -502,7 +535,7 @@ class LifeApp {
         this.toast(formatErrorMessage(err), true);
       }
     });
-    document.getElementById("signOutBtn").addEventListener("click", async () => {
+    this.onId("signOutBtn", "click", async () => {
       if (this.isDemoMode) {
         this.isDemoMode = false;
         this.showAuthScreen();
@@ -560,6 +593,7 @@ class LifeApp {
   // ==========================================================================
 
   showAuthScreen() {
+    this.markBooted();
     sbApi.unsubscribeRealtime();
     document.getElementById("authScreen").classList.remove("hidden");
     document.getElementById("appShell").classList.add("hidden");
@@ -568,6 +602,7 @@ class LifeApp {
   }
 
   showAppShell() {
+    this.markBooted();
     document.getElementById("authScreen").classList.add("hidden");
     document.getElementById("appShell").classList.remove("hidden");
     document.getElementById("bottomNav").classList.remove("hidden");
@@ -732,6 +767,9 @@ class LifeApp {
       await sbApi.saveExpense({ ...p, expenseId: p.expenseId && !String(p.expenseId).startsWith("offline-") ? p.expenseId : null });
     } else if (op.type === "expense_delete") {
       await sbApi.deleteExpense(p.expenseId, p.expectedVersion ?? null);
+      if (p.receiptPath) {
+        sbApi.deleteReceiptFile(p.receiptPath).catch(() => {});
+      }
     } else if (op.type === "settlement_create") {
       await sbApi.createSettlement(p);
     } else if (op.type === "settlement_delete") {
@@ -961,6 +999,13 @@ class LifeApp {
         throw new Error("Failed to fetch");
       }
       await sbApi.saveExpense(payload);
+      // Nettoyage Storage : supprime l'ancien justificatif si remplacé ou retiré (évite les fichiers orphelins)
+      if (
+        payload.previousReceiptPath &&
+        (payload.clearReceipt || (payload.receiptPath && payload.receiptPath !== payload.previousReceiptPath))
+      ) {
+        sbApi.deleteReceiptFile(payload.previousReceiptPath).catch(() => {});
+      }
       await this.refreshActiveGroup({ silent: true });
       this.toast(payload.expenseId ? "Modifié ✓" : "Ajouté ✓");
     } catch (err) {
@@ -1007,7 +1052,11 @@ class LifeApp {
         enqueueOperation({
           groupId: this.activeGroupId,
           type: "expense_delete",
-          payload: { expenseId: expense.id, expectedVersion: expense.version ?? null },
+          payload: {
+            expenseId: expense.id,
+            expectedVersion: expense.version ?? null,
+            receiptPath: expense.receipt_path || null,
+          },
         });
         this.applyOfflineOptimisticUpdate();
         this.toast("Hors ligne — suppression en attente ⏳");
@@ -2176,4 +2225,8 @@ class LifeApp {
 
 const app = new LifeApp();
 window.__lifeApp = app;
-app.init();
+app.init().catch((err) => {
+  if (typeof window.__lifeShowBootError === "function") {
+    window.__lifeShowBootError(err?.message || "Erreur au démarrage");
+  }
+});

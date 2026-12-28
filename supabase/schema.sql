@@ -178,6 +178,31 @@ CREATE TABLE IF NOT EXISTS public.audit_logs (
 
 CREATE INDEX IF NOT EXISTS idx_audit_logs_group_created ON public.audit_logs (group_id, created_at DESC);
 
+-- Plafond automatique du journal d'audit (50 entrées max par groupe) pour préserver le quota 500 Mo
+CREATE OR REPLACE FUNCTION public.trim_audit_logs_per_group()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  DELETE FROM public.audit_logs
+  WHERE id IN (
+    SELECT id
+    FROM public.audit_logs
+    WHERE group_id = NEW.group_id
+    ORDER BY created_at DESC
+    OFFSET 50
+  );
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_trim_audit_logs ON public.audit_logs;
+CREATE TRIGGER trg_trim_audit_logs
+  AFTER INSERT ON public.audit_logs
+  FOR EACH ROW EXECUTE FUNCTION public.trim_audit_logs_per_group();
+
 -- ----------------------------------------------------------------------------
 -- 2. TRIGGERS UTILITAIRES (updated_at & création automatique de profil)
 -- ----------------------------------------------------------------------------
@@ -453,7 +478,7 @@ BEGIN
     'Membre'
   );
 
-  -- Si un membre virtuel (sans user_id) est spécifié ou porte exactement le même prénom, on peut le lier
+  -- Si un membre virtuel (sans user_id) est spécifié ou porte exactement le même prénom, on le lie
   IF p_claim_member_id IS NOT NULL THEN
     UPDATE public.group_members
     SET user_id = v_uid,
@@ -462,6 +487,21 @@ BEGIN
     WHERE id = p_claim_member_id
       AND group_id = v_group.id
       AND user_id IS NULL
+    RETURNING id INTO v_existing;
+  END IF;
+
+  IF v_existing IS NULL THEN
+    UPDATE public.group_members
+    SET user_id = v_uid,
+        is_active = TRUE
+    WHERE id = (
+      SELECT id FROM public.group_members
+      WHERE group_id = v_group.id
+        AND user_id IS NULL
+        AND LOWER(TRIM(display_name)) = LOWER(TRIM(v_display))
+      ORDER BY joined_at ASC
+      LIMIT 1
+    )
     RETURNING id INTO v_existing;
   END IF;
 
