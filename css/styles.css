@@ -1350,6 +1350,123 @@ textarea:focus {
   flex: 1;
 }
 
+.sheet-sticky-footer {
+  position: sticky;
+  bottom: calc(-22px - env(safe-area-inset-bottom));
+  background: linear-gradient(180deg, rgba(20, 24, 34, 0) 0%, var(--surface) 22%);
+  padding: 16px 0 calc(14px + env(safe-area-inset-bottom));
+  margin-top: 4px;
+  display: flex;
+  gap: 8px;
+  z-index: 5;
+}
+
+.tap-pills {
+  display: flex;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.tap-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 8px 13px;
+  min-height: 38px;
+  font-size: 0.83rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s, border-color 0.12s, transform 0.1s;
+}
+
+.tap-pill:active {
+  transform: scale(0.95);
+}
+
+.tap-pill.active {
+  background: var(--text);
+  color: var(--bg);
+  border-color: var(--text);
+}
+
+.ux-accordion {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 10px 13px;
+}
+
+.ux-accordion summary {
+  list-style: none;
+  cursor: pointer;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--muted);
+  min-height: 28px;
+}
+
+.ux-accordion summary::-webkit-details-marker {
+  display: none;
+}
+
+.ux-accordion summary::after {
+  content: "▾";
+  font-size: 0.9rem;
+  transition: transform 0.15s;
+}
+
+.ux-accordion[open] summary::after {
+  transform: rotate(180deg);
+}
+
+.ux-accordion-body {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+details.card-accordion {
+  padding: 0;
+  overflow: hidden;
+}
+
+details.card-accordion summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 15px 16px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.96rem;
+  font-weight: 800;
+}
+
+details.card-accordion summary::-webkit-details-marker {
+  display: none;
+}
+
+details.card-accordion summary::after {
+  content: "▾";
+  color: var(--muted);
+  transition: transform 0.15s;
+}
+
+details.card-accordion[open] summary::after {
+  transform: rotate(180deg);
+}
+
+details.card-accordion .card-accordion-body {
+  padding: 0 16px 16px;
+}
+
 /* ---------- Invite Code & Toast ---------- */
 .invite-code-box {
   display: flex;

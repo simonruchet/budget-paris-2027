@@ -178,29 +178,46 @@ export function openExpenseModal(app, existingExpense = null) {
   let clearReceiptFlag = false;
   let pendingReceiptFile = null;
 
-  const catOptions = [
-    `<option value="">Sans catégorie</option>`,
-    ...categories.map(
-      (c) =>
-        `<option value="${escapeHtml(c.id)}" ${
-          existingExpense?.category_id === c.id ? "selected" : ""
-        }>${escapeHtml(c.label)}</option>`
-    ),
-  ].join("");
+  let selectedPayerId = defaultPayerId;
+  let selectedCategoryId = existingExpense?.category_id || "";
+  const hasAdvancedData = Boolean(
+    existingExpense?.color ||
+      existingExpense?.notes ||
+      existingExpense?.receipt_path ||
+      (isEdit && defaultDate !== getLocalISODate())
+  );
 
   const curOptions = CURRENCIES.map(
     (c) =>
       `<option value="${c.code}" ${c.code === defaultOrigCur ? "selected" : ""}>${c.code}</option>`
   ).join("");
 
-  const payerOptions = members
+  const payerPills = members
     .map(
       (m) =>
-        `<option value="${escapeHtml(m.id)}" ${
-          m.id === defaultPayerId ? "selected" : ""
-        }>${escapeHtml(m.display_name)}</option>`
+        `<button type="button" class="tap-pill ${
+          m.id === selectedPayerId ? "active" : ""
+        }" data-payer-pick="${escapeHtml(m.id)}" ${!canWrite ? "disabled" : ""}>
+          <span class="avatar-dot" style="background:${escapeHtml(m.color)}"></span>
+          <span>${escapeHtml(m.display_name)}</span>
+        </button>`
     )
     .join("");
+
+  const catPills = [
+    ...categories.map(
+      (c) =>
+        `<button type="button" class="tap-pill ${
+          c.id === selectedCategoryId ? "active" : ""
+        }" data-cat-pick="${escapeHtml(c.id)}" ${!canWrite ? "disabled" : ""}>
+          <span class="swatch" style="background:${escapeHtml(c.color)}"></span>
+          <span>${escapeHtml(c.short_label || c.label)}</span>
+        </button>`
+    ),
+    `<button type="button" class="tap-pill ${
+      !selectedCategoryId ? "active" : ""
+    }" data-cat-pick="" ${!canWrite ? "disabled" : ""}>Aucune</button>`,
+  ].join("");
 
   const modePills = Object.entries(SPLIT_MODE_LABELS)
     .map(
@@ -250,23 +267,14 @@ export function openExpenseModal(app, existingExpense = null) {
         )}" placeholder="Courses, resto, Navigo…" required ${!canWrite ? "disabled" : ""} />
       </div>
 
-      <div class="form-grid">
-        <div class="field">
-          <label for="mExpPayer">Payé par</label>
-          <select id="mExpPayer" ${!canWrite ? "disabled" : ""}>${payerOptions}</select>
-        </div>
-
-        <div class="field">
-          <label for="mExpDate">Date</label>
-          <input type="date" id="mExpDate" value="${escapeHtml(defaultDate)}" required ${
-    !canWrite ? "disabled" : ""
-  } />
-        </div>
+      <div class="field">
+        <label>Payé par</label>
+        <div class="tap-pills" id="mPayerPills">${payerPills}</div>
       </div>
 
       <div class="field">
-        <label for="mExpCategory">Catégorie</label>
-        <select id="mExpCategory" ${!canWrite ? "disabled" : ""}>${catOptions}</select>
+        <label>Catégorie</label>
+        <div class="tap-pills" id="mCategoryPills">${catPills}</div>
       </div>
 
       <div class="field">
@@ -276,46 +284,58 @@ export function openExpenseModal(app, existingExpense = null) {
         <div class="split-summary-box" id="mSplitSummary"></div>
       </div>
 
-      ${
-        canWrite
-          ? `<div class="field">
-              <label>Couleur de la dépense</label>
-              ${renderColorPickerHtml(selectedColor, { allowAuto: true, idPrefix: "expColor" })}
-            </div>`
-          : ""
-      }
+      <details class="ux-accordion" ${hasAdvancedData ? "open" : ""}>
+        <summary>+ Options (date, couleur, note, photo)</summary>
+        <div class="ux-accordion-body">
+          <div class="field">
+            <label for="mExpDate">Date</label>
+            <input type="date" id="mExpDate" value="${escapeHtml(defaultDate)}" required ${
+    !canWrite ? "disabled" : ""
+  } />
+          </div>
 
-      <div class="field">
-        <label for="mExpNotes">Note</label>
-        <input type="text" id="mExpNotes" value="${escapeHtml(
-          existingExpense?.notes || ""
-        )}" placeholder="Optionnel" ${!canWrite ? "disabled" : ""} />
-      </div>
-
-      <div class="field">
-        <label>Justificatif</label>
-        <div id="mReceiptArea" class="btn-row" style="align-items:center">
           ${
-            existingExpense?.receipt_path
-              ? `<button type="button" class="btn btn-sm" id="mViewReceiptBtn">Ouvrir</button>
-                 ${
-                   canWrite
-                     ? `<button type="button" class="btn btn-danger btn-sm" id="mRemoveReceiptBtn">Retirer</button>`
-                     : ""
-                 }`
-              : `<span class="card-sub">Aucun</span>`
+            canWrite
+              ? `<div class="field">
+                  <label>Couleur</label>
+                  ${renderColorPickerHtml(selectedColor, { allowAuto: true, idPrefix: "expColor" })}
+                </div>`
+              : ""
           }
+
+          <div class="field">
+            <label for="mExpNotes">Note</label>
+            <input type="text" id="mExpNotes" value="${escapeHtml(
+              existingExpense?.notes || ""
+            )}" placeholder="Optionnel" ${!canWrite ? "disabled" : ""} />
+          </div>
+
+          <div class="field">
+            <label>Justificatif</label>
+            <div id="mReceiptArea" class="btn-row" style="align-items:center">
+              ${
+                existingExpense?.receipt_path
+                  ? `<button type="button" class="btn btn-sm" id="mViewReceiptBtn">Ouvrir</button>
+                     ${
+                       canWrite
+                         ? `<button type="button" class="btn btn-danger btn-sm" id="mRemoveReceiptBtn">Retirer</button>`
+                         : ""
+                     }`
+                  : `<span class="card-sub">Aucun</span>`
+              }
+            </div>
+            ${
+              canWrite && !app.isDemoMode
+                ? `<input type="file" id="mExpReceiptFile" accept="image/*,application/pdf" style="margin-top:4px" />`
+                : ""
+            }
+          </div>
         </div>
-        ${
-          canWrite && !app.isDemoMode
-            ? `<input type="file" id="mExpReceiptFile" accept="image/*,application/pdf" style="margin-top:4px" />`
-            : ""
-        }
-      </div>
+      </details>
 
       ${
         canWrite
-          ? `<div class="btn-row" style="margin-top:6px">
+          ? `<div class="sheet-sticky-footer">
               <button type="submit" class="btn btn-primary" style="flex:1;min-height:50px" id="mSaveExpBtn">
                 ${isEdit ? "Enregistrer" : "Ajouter"}
               </button>
@@ -343,9 +363,31 @@ export function openExpenseModal(app, existingExpense = null) {
   const fxInput = document.getElementById("mExpFxRate");
   const fxFromLabel = document.getElementById("mFxFromLabel");
   const convPreview = document.getElementById("mConvertedPreview");
-  const payerSelect = document.getElementById("mExpPayer");
   const splitContainer = document.getElementById("mSplitEditorContainer");
   const splitSummary = document.getElementById("mSplitSummary");
+
+  document.querySelectorAll("#mPayerPills [data-payer-pick]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (!canWrite) return;
+      haptic(8);
+      selectedPayerId = btn.dataset.payerPick;
+      document
+        .querySelectorAll("#mPayerPills [data-payer-pick]")
+        .forEach((b) => b.classList.toggle("active", b === btn));
+      refreshSplitPreview();
+    });
+  });
+
+  document.querySelectorAll("#mCategoryPills [data-cat-pick]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (!canWrite) return;
+      haptic(8);
+      selectedCategoryId = btn.dataset.catPick;
+      document
+        .querySelectorAll("#mCategoryPills [data-cat-pick]")
+        .forEach((b) => b.classList.toggle("active", b === btn));
+    });
+  });
 
   function getGroupTotalCents() {
     const origCents = parseAmountToCents(amountInput.value);
@@ -359,7 +401,7 @@ export function openExpenseModal(app, existingExpense = null) {
       totalCents: getGroupTotalCents(),
       mode: currentMode,
       participants: participantState,
-      payerMemberId: payerSelect.value,
+      payerMemberId: selectedPayerId,
       singleTargetMemberId: singleTargetId,
     });
   }
@@ -394,7 +436,7 @@ export function openExpenseModal(app, existingExpense = null) {
       totalCents: total,
       mode: "equal",
       participants: active,
-      payerMemberId: payerSelect.value,
+      payerMemberId: selectedPayerId,
     });
     const map = new Map(eq.splits.map((s) => [s.member_id, s.share_cents]));
     participantState.forEach((p) => {
@@ -538,7 +580,6 @@ export function openExpenseModal(app, existingExpense = null) {
 
   amountInput.addEventListener("input", refreshSplitPreview);
   fxInput.addEventListener("input", refreshSplitPreview);
-  payerSelect.addEventListener("change", refreshSplitPreview);
 
   document.getElementById("mExpReceiptFile")?.addEventListener("change", (e) => {
     pendingReceiptFile = e.target.files?.[0] || null;
@@ -613,8 +654,8 @@ export function openExpenseModal(app, existingExpense = null) {
         expenseId: existingExpense?.id || null,
         expectedVersion: existingExpense?.version ?? null,
         title,
-        categoryId: document.getElementById("mExpCategory").value || null,
-        payerMemberId: payerSelect.value,
+        categoryId: selectedCategoryId || null,
+        payerMemberId: selectedPayerId,
         expenseDate: document.getElementById("mExpDate").value,
         amountOrigCents: origCents,
         origCurrency,

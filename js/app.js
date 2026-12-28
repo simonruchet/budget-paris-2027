@@ -1371,6 +1371,13 @@ class LifeApp {
   // NAVIGATION & RENDU (ISOLÉ PAR VUE)
   // ==========================================================================
 
+  syncFabVisibility() {
+    const hasGroup = Boolean(this.data.group);
+    const canWrite = hasGroup && this.canWrite();
+    const showFab = canWrite && this.activeTab !== "overview" && this.activeTab !== "group";
+    document.getElementById("mobileFabAddBtn")?.classList.toggle("hidden", !showFab);
+  }
+
   switchTab(tabId) {
     this.activeTab = tabId;
     document.querySelectorAll(".view").forEach((v) => v.classList.remove("active"));
@@ -1378,6 +1385,7 @@ class LifeApp {
     document.querySelectorAll("[data-tab]").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.tab === tabId);
     });
+    this.syncFabVisibility();
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
@@ -1390,7 +1398,7 @@ class LifeApp {
 
     const canWrite = hasGroup && this.canWrite();
     document.getElementById("viewerBanner").classList.toggle("hidden", !hasGroup || canWrite);
-    document.getElementById("mobileFabAddBtn").classList.toggle("hidden", !canWrite);
+    this.syncFabVisibility();
     document.getElementById("homeAddExpBtn").classList.toggle("hidden", !canWrite);
 
     this.updatePendingBadge();
