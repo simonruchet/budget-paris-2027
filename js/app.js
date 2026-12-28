@@ -2205,7 +2205,7 @@ class LifeApp {
       auditEl.innerHTML = `<div class="empty-state">Aucune activité</div>`;
     } else {
       auditEl.innerHTML = auditLogs
-        .slice(0, 25)
+        .slice(0, 15)
         .map(
           (log) => `
         <div class="audit-item">

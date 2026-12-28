@@ -178,7 +178,7 @@ CREATE TABLE IF NOT EXISTS public.audit_logs (
 
 CREATE INDEX IF NOT EXISTS idx_audit_logs_group_created ON public.audit_logs (group_id, created_at DESC);
 
--- Plafond automatique du journal d'audit (50 entrées max par groupe) pour préserver le quota 500 Mo
+-- Plafond automatique du journal d'audit (15 entrées max par groupe) pour préserver le quota 500 Mo
 CREATE OR REPLACE FUNCTION public.trim_audit_logs_per_group()
 RETURNS TRIGGER
 LANGUAGE plpgsql
@@ -192,7 +192,7 @@ BEGIN
     FROM public.audit_logs
     WHERE group_id = NEW.group_id
     ORDER BY created_at DESC
-    OFFSET 50
+    OFFSET 15
   );
   RETURN NEW;
 END;
