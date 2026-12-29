@@ -704,8 +704,10 @@ export function computeImpliedFxRate(origCents, groupCents) {
 }
 
 /**
- * Détermine le montant principal et la ligne de référence à afficher pour une dépense
- * sans jamais ré-appliquer le taux d'affichage global par-dessus une devise d'origine déjà figée.
+ * Détermine le montant principal et la ligne de référence à afficher pour une dépense.
+ * Règle universelle et instinctive :
+ * - Affichée dans la devise dans laquelle elle a été PAYÉE (`dispCur === origCur`) -> montant exact, sans `≈`.
+ * - Affichée dans une autre devise (`dispCur !== origCur`) -> préfixé `≈` + rappel explicite `Payé X [devise d'origine]`.
  */
 export function getExpenseDisplayAmounts(exp, baseCurrency, displayCurrency, displayFxRate = 0.932) {
   const baseCur = (baseCurrency || "CHF").toUpperCase();
@@ -715,7 +717,7 @@ export function getExpenseDisplayAmounts(exp, baseCurrency, displayCurrency, dis
   const origCents = Math.trunc(Number(exp.amount_orig_cents) || groupCents);
   const fxRate = Number(exp.fx_rate) > 0 ? Number(exp.fx_rate) : 1;
 
-  // Cas 1 : on affiche dans la devise d'origine de la dépense -> montant exact payé (zéro double conversion)
+  // Cas 1 : affichage dans la devise réellement payée -> montant exact (zéro ≈, zéro double conversion)
   if (dispCur === origCur) {
     return {
       primaryCents: origCents,
@@ -724,29 +726,134 @@ export function getExpenseDisplayAmounts(exp, baseCurrency, displayCurrency, dis
       secondaryCurrency: origCur !== baseCur ? baseCur : null,
       fixedRate: origCur !== baseCur ? fxRate : null,
       usesDisplayEstimate: false,
+      isConvertedFromOrig: false,
     };
   }
 
-  // Cas 2 : on affiche dans la devise de base du groupe -> montant figé en base + original en sous-ligne
+  // Cas 2 : affichage dans la devise de base du groupe (différente de la devise payée)
+  // Ex. payé en CHF dans un groupe EUR (ou payé en EUR dans un groupe CHF) -> ≈ + "Payé X origCur · taux"
   if (dispCur === baseCur) {
     return {
       primaryCents: groupCents,
       primaryCurrency: baseCur,
-      secondaryCents: origCur !== baseCur ? origCents : null,
-      secondaryCurrency: origCur !== baseCur ? origCur : null,
-      fixedRate: origCur !== baseCur ? fxRate : null,
+      secondaryCents: origCents,
+      secondaryCurrency: origCur,
+      fixedRate: fxRate,
       usesDisplayEstimate: false,
+      isConvertedFromOrig: true,
     };
   }
 
-  // Cas 3 : dépense saisie en devise du groupe, affichée dans une autre devise (conversion d'affichage)
+  // Cas 3 : affichage dans une devise autre que baseCur et origCur -> conversion d'affichage indicative + "Payé X origCur"
   return {
     primaryCents: convertDisplayCents(groupCents, baseCur, dispCur, displayFxRate),
     primaryCurrency: dispCur,
-    secondaryCents: groupCents,
-    secondaryCurrency: baseCur,
+    secondaryCents: origCents,
+    secondaryCurrency: origCur,
     fixedRate: origCur !== baseCur ? fxRate : null,
     usesDisplayEstimate: true,
+    isConvertedFromOrig: true,
+  };
+}
+
+const CAT_FX_TAG_RE = /\s*\[fx:([A-Z]{3}):(\d+)\]\s*/;
+
+/**
+ * Lit la devise fixe d'un budget de catégorie (encodée sans migration SQL dans `hint` sous forme `[fx:CHF:558000]`).
+ * Rétro-compatible à 100 % : sans tag, la devise de référence est la devise de base du groupe.
+ */
+export function parseCategoryBudgetMeta(cat, baseCurrency = "CHF") {
+  const baseCur = (baseCurrency || "CHF").toUpperCase();
+  const rawHint = String(cat?.hint || "");
+  const match = rawHint.match(CAT_FX_TAG_RE);
+  if (match) {
+    const currency = match[1].toUpperCase();
+    const amountCents = Math.max(0, parseInt(match[2], 10) || 0);
+    const cleanHint = rawHint.replace(CAT_FX_TAG_RE, " ").trim();
+    return { currency, amountCents, cleanHint, hasFixedCurrency: true };
+  }
+  return {
+    currency: baseCur,
+    amountCents: Math.max(0, Math.trunc(Number(cat?.budget_cents) || 0)),
+    cleanHint: rawHint.trim(),
+    hasFixedCurrency: false,
+  };
+}
+
+/**
+ * Encode la devise fixe et le montant exact d'une catégorie dans `hint` tout en préservant l'éventuel texte existant.
+ */
+export function encodeCategoryBudgetMeta(rawHint, currency, amountCents) {
+  const clean = String(rawHint || "").replace(CAT_FX_TAG_RE, " ").trim();
+  const cur = (currency || "CHF").toUpperCase();
+  const cents = Math.max(0, Math.trunc(Number(amountCents) || 0));
+  const tag = `[fx:${cur}:${cents}]`;
+  return clean ? `${clean} ${tag}` : tag;
+}
+
+/**
+ * Calcule les montants d'affichage (dépensé, plafond, reste) et les drapeaux `≈` d'une catégorie :
+ * - Plafond : sans `≈` si la devise fixe de la catégorie === devise d'affichage, sinon `≈` + rappel du plafond fixe.
+ * - Dépensé : sans `≈` si 0 ou si toutes les dépenses de cette catégorie ont été payées dans la devise d'affichage, sinon `≈`.
+ */
+export function computeCategoryDisplay(
+  catBudget,
+  catExpenses,
+  baseCurrency = "CHF",
+  displayCurrency = "CHF",
+  displayFxRate = 0.932
+) {
+  const baseCur = (baseCurrency || "CHF").toUpperCase();
+  const dispCur = (displayCurrency || baseCur).toUpperCase();
+  const meta = parseCategoryBudgetMeta(catBudget, baseCur);
+
+  // Plafond
+  const hasCap = meta.amountCents > 0;
+  let capDisplayCents = 0;
+  let capIsApprox = false;
+  if (hasCap) {
+    if (meta.currency === dispCur) {
+      capDisplayCents = meta.amountCents;
+      capIsApprox = false;
+    } else {
+      capDisplayCents = convertDisplayCents(meta.amountCents, meta.currency, dispCur, displayFxRate);
+      capIsApprox = true;
+    }
+  }
+
+  // Dépensé
+  const list = catExpenses || [];
+  let spentDisplayCents = 0;
+  let spentIsApprox = false;
+  if (list.length > 0) {
+    const allInDispCur = list.every(
+      (e) => (e.orig_currency || baseCur).toUpperCase() === dispCur
+    );
+    if (allInDispCur) {
+      spentDisplayCents = list.reduce(
+        (s, e) => s + Math.trunc(Number(e.amount_orig_cents) || 0),
+        0
+      );
+      spentIsApprox = false;
+    } else {
+      spentDisplayCents = convertDisplayCents(catBudget.spentCents, baseCur, dispCur, displayFxRate);
+      spentIsApprox = true;
+    }
+  }
+
+  const remainingDisplayCents = hasCap ? capDisplayCents - spentDisplayCents : 0;
+  const remainingIsApprox = hasCap ? capIsApprox || spentIsApprox : false;
+
+  return {
+    capCurrency: meta.currency,
+    capFixedCents: meta.amountCents,
+    capDisplayCents,
+    capIsApprox,
+    spentDisplayCents,
+    spentIsApprox,
+    remainingDisplayCents,
+    remainingIsApprox,
+    cleanHint: meta.cleanHint,
   };
 }
 

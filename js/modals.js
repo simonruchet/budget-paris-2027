@@ -11,6 +11,8 @@ import {
   convertToGroupCents,
   convertDisplayCents,
   computeImpliedFxRate,
+  parseCategoryBudgetMeta,
+  encodeCategoryBudgetMeta,
   formatCents,
   getLocalISODate,
   computeSplits,
@@ -1503,15 +1505,18 @@ export function openSettlementModal(app, preset = null) {
 
 export function openCategoryModal(app, category = null) {
   const { group } = app.data;
-  const baseCur = group.base_currency || "CHF";
+  const baseCur = (group.base_currency || "CHF").toUpperCase();
   const isEdit = Boolean(category);
-  let cur = app.displayCurrency || baseCur;
-  const displayedBudget = convertDisplayCents(
-    category?.budget_cents || 0,
-    baseCur,
-    cur,
-    app.displayFxRate
-  );
+  const catMeta = isEdit
+    ? parseCategoryBudgetMeta(category, baseCur)
+    : {
+        currency: (app.displayCurrency || baseCur).toUpperCase(),
+        amountCents: 0,
+        cleanHint: "",
+        hasFixedCurrency: false,
+      };
+  let cur = catMeta.currency === "EUR" ? "EUR" : "CHF";
+  const initialCents = catMeta.amountCents;
 
   const html = `
     <form id="categoryModalForm" class="form-stack">
@@ -1536,16 +1541,17 @@ export function openCategoryModal(app, category = null) {
         })}
       </div>
       <div class="field">
-        <label for="catBudget">Plafond (0 = illimité)</label>
+        <label for="catBudget">Plafond & devise fixe (0 = illimité)</label>
         <div class="amount-row">
           <input type="text" inputmode="decimal" id="catBudget" value="${escapeHtml(
-            (displayedBudget / 100).toFixed(2)
+            (initialCents / 100).toFixed(2)
           )}" />
           <div class="segmented segmented-2" id="catCurSwitch">
             <button type="button" class="seg-btn ${cur === "CHF" ? "active" : ""}" data-ccur="CHF">CHF</button>
             <button type="button" class="seg-btn ${cur === "EUR" ? "active" : ""}" data-ccur="EUR">EUR</button>
           </div>
         </div>
+        <span class="card-sub">Ce budget reste fixé dans la devise choisie ci-dessus.</span>
       </div>
       <div class="field">
         <label for="catThreshold">Alerte à (%)</label>
@@ -1576,10 +1582,6 @@ export function openCategoryModal(app, category = null) {
       const nextCur = btn.dataset.ccur;
       if (nextCur === cur) return;
       haptic(8);
-      const cents = Math.max(0, parseAmountToCents(budgetInput.value));
-      budgetInput.value = (
-        convertDisplayCents(cents, cur, nextCur, app.displayFxRate) / 100
-      ).toFixed(2);
       cur = nextCur;
       document
         .querySelectorAll("#catCurSwitch [data-ccur]")
@@ -1614,7 +1616,7 @@ export function openCategoryModal(app, category = null) {
           100,
           Math.max(10, Number(document.getElementById("catThreshold").value) || 80)
         ),
-        hint: category?.hint || "",
+        hint: encodeCategoryBudgetMeta(catMeta.cleanHint, cur, rawCents),
       });
       haptic(12);
       closeModal();

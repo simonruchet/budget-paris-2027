@@ -4,6 +4,9 @@ import {
   convertDisplayCents,
   computeImpliedFxRate,
   getExpenseDisplayAmounts,
+  parseCategoryBudgetMeta,
+  encodeCategoryBudgetMeta,
+  computeCategoryDisplay,
   formatCents,
   computeSplits,
   computeMemberBalances,
@@ -222,6 +225,52 @@ const chfOnlyExp = {
 const chfViewedInEur = getExpenseDisplayAmounts(chfOnlyExp, "CHF", "EUR", 0.932);
 assertEq(chfViewedInEur.primaryCents, 23428, "CHF-only expense displayed in EUR at 0.932 -> 234.28 EUR");
 assertEq(chfViewedInEur.usesDisplayEstimate, true, "Marked as display estimate");
+assertEq(chfViewedInEur.isConvertedFromOrig, true, "Marked as converted from orig currency");
+
+// 13c. Règle universelle ≈ sur dépenses (même si le groupe a base_currency = EUR et dépense payée en CHF)
+const airbnbInEurGroup = {
+  amount_orig_cents: 170200,
+  orig_currency: "CHF",
+  fx_rate: 1.072961,
+  amount_group_cents: 182618,
+};
+const airbnbInChfView = getExpenseDisplayAmounts(airbnbInEurGroup, "EUR", "CHF", 0.932);
+assertEq(airbnbInChfView.primaryCents, 170200, "Airbnb paid in CHF shown in CHF -> exact 1702.00 CHF");
+assertEq(airbnbInChfView.isConvertedFromOrig, false, "Airbnb paid in CHF shown in CHF -> NO ≈");
+const airbnbInEurView = getExpenseDisplayAmounts(airbnbInEurGroup, "EUR", "EUR", 0.932);
+assertEq(airbnbInEurView.primaryCents, 182618, "Airbnb paid in CHF shown in EUR -> 1826.18 EUR");
+assertEq(airbnbInEurView.isConvertedFromOrig, true, "Airbnb paid in CHF shown in EUR -> HAS ≈ even when group base is EUR");
+
+// 13d. Devise fixe par catégorie (Logement fixé en CHF dans un groupe EUR, Courses fixé en EUR dans un groupe CHF)
+const logementHint = encodeCategoryBudgetMeta("Loyer", "CHF", 558000);
+const parsedLog = parseCategoryBudgetMeta({ hint: logementHint, budget_cents: 598712 }, "EUR");
+assertEq(parsedLog.currency, "CHF", "Logement fixed currency is CHF");
+assertEq(parsedLog.amountCents, 558000, "Logement fixed cap is 5580.00 CHF");
+assertEq(parsedLog.cleanHint, "Loyer", "Clean hint preserved");
+
+const logBudget = { id: "c1", hint: logementHint, budget_cents: 598712, spentCents: 182618 };
+const logInChf = computeCategoryDisplay(logBudget, [airbnbInEurGroup], "EUR", "CHF", 0.932);
+assertEq(logInChf.spentDisplayCents, 170200, "Logement spent in CHF -> exact 1702.00 CHF");
+assertEq(logInChf.spentIsApprox, false, "Logement spent in CHF -> NO ≈");
+assertEq(logInChf.capDisplayCents, 558000, "Logement cap in CHF -> exact 5580 CHF");
+assertEq(logInChf.capIsApprox, false, "Logement cap in CHF -> NO ≈");
+
+const logInEur = computeCategoryDisplay(logBudget, [airbnbInEurGroup], "EUR", "EUR", 0.932);
+assertEq(logInEur.spentDisplayCents, 182618, "Logement spent in EUR -> 1826.18 EUR");
+assertEq(logInEur.spentIsApprox, true, "Logement spent in EUR -> HAS ≈ (paid in CHF)");
+assertEq(logInEur.capIsApprox, true, "Logement cap in EUR -> HAS ≈ (budget fixed in CHF)");
+
+const coursesHint = encodeCategoryBudgetMeta("", "EUR", 40000);
+const coursesExp = { amount_orig_cents: 9550, orig_currency: "EUR", amount_group_cents: 8901 };
+const coursesBudget = { id: "c2", hint: coursesHint, budget_cents: 37280, spentCents: 8901 };
+const coursesInEur = computeCategoryDisplay(coursesBudget, [coursesExp], "CHF", "EUR", 0.932);
+assertEq(coursesInEur.spentDisplayCents, 9550, "Courses spent in EUR -> exact 95.50 EUR");
+assertEq(coursesInEur.spentIsApprox, false, "Courses spent in EUR -> NO ≈");
+assertEq(coursesInEur.capDisplayCents, 40000, "Courses cap in EUR -> exact 400 EUR");
+assertEq(coursesInEur.capIsApprox, false, "Courses cap in EUR -> NO ≈");
+const coursesInChf = computeCategoryDisplay(coursesBudget, [coursesExp], "CHF", "CHF", 0.932);
+assertEq(coursesInChf.spentIsApprox, true, "Courses spent in CHF -> HAS ≈ (paid in EUR)");
+assertEq(coursesInChf.capIsApprox, true, "Courses cap in CHF -> HAS ≈ (budget fixed in EUR)");
 
 // 14. Budget général (ok / warn / over / neutral)
 assertEq(computeGlobalBudgetStatus(100000, 50000).status, "ok", "Global budget 50% ok");

@@ -12,6 +12,7 @@ import {
   convertToGroupCents,
   convertDisplayCents,
   getExpenseDisplayAmounts,
+  computeCategoryDisplay,
   getLocalISODate,
   computeSplits,
   computeMemberBalances,
@@ -1552,14 +1553,16 @@ class LifeApp {
     }
 
     const disp = getExpenseDisplayAmounts(exp, baseCur, this.displayCurrency, this.displayFxRate);
-    const primaryLabel = `${disp.usesDisplayEstimate ? "≈ " : ""}${formatCents(
+    const primaryLabel = `${disp.isConvertedFromOrig ? "≈ " : ""}${formatCents(
       disp.primaryCents,
       disp.primaryCurrency
     )}`;
 
     let secondaryLabel = "";
-    if (disp.usesDisplayEstimate && disp.secondaryCents !== null && disp.secondaryCurrency) {
-      secondaryLabel = `Payé ${formatCents(disp.secondaryCents, disp.secondaryCurrency)}`;
+    if (disp.isConvertedFromOrig && disp.secondaryCents !== null && disp.secondaryCurrency) {
+      secondaryLabel = `Payé ${formatCents(disp.secondaryCents, disp.secondaryCurrency)}${
+        disp.fixedRate !== null ? ` · taux ${Number(disp.fixedRate).toFixed(4)}` : ""
+      }`;
     } else {
       const subParts = [];
       if (disp.secondaryCents !== null && disp.secondaryCurrency) {
@@ -1596,12 +1599,12 @@ class LifeApp {
           </div>
         </div>
         <div class="exp-right">
-          <div class="exp-amount num ${disp.usesDisplayEstimate ? "is-est" : ""}">${escapeHtml(
+          <div class="exp-amount num ${disp.isConvertedFromOrig ? "is-est" : ""}">${escapeHtml(
             primaryLabel
           )}</div>
           ${
             secondaryLabel
-              ? `<div class="exp-orig num ${disp.usesDisplayEstimate ? "is-paid" : ""}">${escapeHtml(
+              ? `<div class="exp-orig num ${disp.isConvertedFromOrig ? "is-paid" : ""}">${escapeHtml(
                   secondaryLabel
                 )}</div>`
               : ""
@@ -2138,6 +2141,7 @@ class LifeApp {
     document.getElementById("addRecurringBtn").classList.toggle("hidden", !canWrite);
     document.getElementById("generateDueBtn").classList.toggle("hidden", !canWrite);
 
+    const dispCur = (this.displayCurrency || baseCur).toUpperCase();
     const catEl = document.getElementById("manageBudgetsList");
     catEl.innerHTML = budgets.length
       ? budgets
@@ -2148,6 +2152,30 @@ class LifeApp {
                 : c.status === "warn"
                 ? "var(--amber-vivid)"
                 : c.color;
+            const catExps = expenses.filter((e) => e.category_id === c.id);
+            const cd = computeCategoryDisplay(c, catExps, baseCur, dispCur, this.displayFxRate);
+            const spentTxt = `${cd.spentIsApprox ? "≈ " : ""}${formatCents(
+              cd.spentDisplayCents,
+              dispCur
+            )}`;
+            const capTxt =
+              c.budgetCents > 0
+                ? `${cd.capIsApprox ? "≈ " : ""}${formatCents(cd.capDisplayCents, dispCur, {
+                    compact: true,
+                  })}`
+                : "";
+            const remTxt =
+              c.budgetCents > 0
+                ? cd.remainingDisplayCents < 0
+                  ? `+${cd.remainingIsApprox ? "≈ " : ""}${formatCents(
+                      -cd.remainingDisplayCents,
+                      dispCur
+                    )}`
+                  : `Reste ${cd.remainingIsApprox ? "≈ " : ""}${formatCents(
+                      cd.remainingDisplayCents,
+                      dispCur
+                    )}`
+                : "";
             return `
             <div class="cat-item status-${c.status}">
               <div class="cat-top">
@@ -2158,14 +2186,8 @@ class LifeApp {
                 </div>
                 <div class="btn-row" style="align-items:center">
                   <span class="num" style="font-size:0.86rem">
-                    <strong>${escapeHtml(
-                      this.fmtAmount(c.spentCents, { approxIfConverted: true })
-                    )}</strong>${
-              c.budgetCents > 0
-                ? ` <span style="color:var(--muted)">/ ${escapeHtml(
-                    this.fmtAmount(c.budgetCents, { compact: true, approxIfConverted: true })
-                  )}</span>`
-                : ""
+                    <strong>${escapeHtml(spentTxt)}</strong>${
+              capTxt ? ` <span style="color:var(--muted)">/ ${escapeHtml(capTxt)}</span>` : ""
             }
                   </span>
                   ${
@@ -2186,23 +2208,17 @@ class LifeApp {
               }
               <div class="cat-foot">
                 <span>${c.budgetCents > 0 ? `${c.pctRaw}%` : "Sans plafond"}${
-              isConv && c.budgetCents > 0
-                ? ` · Plafond ${escapeHtml(formatCents(c.budgetCents, baseCur, { compact: true }))}`
+              cd.capIsApprox && cd.capFixedCents > 0
+                ? ` · Budget ${escapeHtml(
+                    formatCents(cd.capFixedCents, cd.capCurrency, { compact: true })
+                  )}`
                 : ""
             }</span>
                 ${
-                  c.budgetCents > 0
-                    ? `<span class="num ${c.remainingCents < 0 ? "neg" : ""}">${
-                        c.remainingCents < 0
-                          ? "+" +
-                            escapeHtml(
-                              this.fmtAmount(-c.remainingCents, { approxIfConverted: true })
-                            )
-                          : "Reste " +
-                            escapeHtml(
-                              this.fmtAmount(c.remainingCents, { approxIfConverted: true })
-                            )
-                      }</span>`
+                  remTxt
+                    ? `<span class="num ${cd.remainingDisplayCents < 0 ? "neg" : ""}">${escapeHtml(
+                        remTxt
+                      )}</span>`
                     : ""
                 }
               </div>
