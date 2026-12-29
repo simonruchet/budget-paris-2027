@@ -2,6 +2,8 @@ import {
   parseAmountToCents,
   convertToGroupCents,
   convertDisplayCents,
+  computeImpliedFxRate,
+  getExpenseDisplayAmounts,
   formatCents,
   computeSplits,
   computeMemberBalances,
@@ -191,6 +193,35 @@ assertEq(formatCents(-505, "EUR"), "-5.05 €", "Format negative EUR");
 assertEq(convertDisplayCents(10000, "EUR", "CHF", 0.932), 9320, "100.00 EUR -> 93.20 CHF display");
 assertEq(convertDisplayCents(9320, "CHF", "EUR", 0.932), 10000, "93.20 CHF -> 100.00 EUR display");
 assertEq(convertDisplayCents(5000, "CHF", "CHF", 0.932), 5000, "CHF -> CHF identity");
+
+// 13b. Taux implicite exact & affichage sans double conversion (ex: 229.60 EUR payés -> 218.35 CHF débités)
+assertEq(computeImpliedFxRate(22960, 21835), 0.951002, "Implied rate 218.35 CHF / 229.60 EUR = 0.951002");
+assertEq(convertToGroupCents(22960, 0.951002, "EUR", "CHF"), 21835, "Round-trip 229.60 EUR * 0.951002 === 218.35 CHF exact");
+
+const realEurExp = {
+  amount_orig_cents: 22960,
+  orig_currency: "EUR",
+  fx_rate: 0.951002,
+  amount_group_cents: 21835,
+};
+const dispInChf = getExpenseDisplayAmounts(realEurExp, "CHF", "CHF", 0.932);
+assertEq(dispInChf.primaryCents, 21835, "Displayed in CHF -> exact debited 218.35 CHF");
+assertEq(dispInChf.secondaryCents, 22960, "Secondary in CHF -> exact paid 229.60 EUR");
+
+const dispInEur = getExpenseDisplayAmounts(realEurExp, "CHF", "EUR", 0.932);
+assertEq(dispInEur.primaryCents, 22960, "Displayed in EUR -> exact paid 229.60 EUR (never 234.28 EUR!)");
+assertEq(dispInEur.secondaryCents, 21835, "Secondary in EUR -> exact fixed 218.35 CHF");
+assertEq(dispInEur.usesDisplayEstimate, false, "No display estimate when orig === displayCurrency");
+
+const chfOnlyExp = {
+  amount_orig_cents: 21835,
+  orig_currency: "CHF",
+  fx_rate: 1,
+  amount_group_cents: 21835,
+};
+const chfViewedInEur = getExpenseDisplayAmounts(chfOnlyExp, "CHF", "EUR", 0.932);
+assertEq(chfViewedInEur.primaryCents, 23428, "CHF-only expense displayed in EUR at 0.932 -> 234.28 EUR");
+assertEq(chfViewedInEur.usesDisplayEstimate, true, "Marked as display estimate");
 
 // 14. Budget général (ok / warn / over / neutral)
 assertEq(computeGlobalBudgetStatus(100000, 50000).status, "ok", "Global budget 50% ok");

@@ -692,6 +692,65 @@ export function getDueOccurrences(rule, asOfDate = getLocalISODate()) {
 }
 
 /**
+ * Calcule le taux de change implicite figé (1 origCurrency -> groupCurrency)
+ * à partir du montant d'origine et du montant réel débité en devise du groupe (6 décimales).
+ * Exemple : 229.60 EUR payés -> 218.35 CHF débités => 21835 / 22960 = 0.951002.
+ */
+export function computeImpliedFxRate(origCents, groupCents) {
+  const orig = Math.abs(Math.trunc(Number(origCents) || 0));
+  const grp = Math.abs(Math.trunc(Number(groupCents) || 0));
+  if (orig <= 0 || grp <= 0) return 1;
+  return Number((grp / orig).toFixed(6));
+}
+
+/**
+ * Détermine le montant principal et la ligne de référence à afficher pour une dépense
+ * sans jamais ré-appliquer le taux d'affichage global par-dessus une devise d'origine déjà figée.
+ */
+export function getExpenseDisplayAmounts(exp, baseCurrency, displayCurrency, displayFxRate = 0.932) {
+  const baseCur = (baseCurrency || "CHF").toUpperCase();
+  const dispCur = (displayCurrency || baseCur).toUpperCase();
+  const origCur = (exp.orig_currency || baseCur).toUpperCase();
+  const groupCents = Math.trunc(Number(exp.amount_group_cents) || 0);
+  const origCents = Math.trunc(Number(exp.amount_orig_cents) || groupCents);
+  const fxRate = Number(exp.fx_rate) > 0 ? Number(exp.fx_rate) : 1;
+
+  // Cas 1 : on affiche dans la devise d'origine de la dépense -> montant exact payé (zéro double conversion)
+  if (dispCur === origCur) {
+    return {
+      primaryCents: origCents,
+      primaryCurrency: origCur,
+      secondaryCents: origCur !== baseCur ? groupCents : null,
+      secondaryCurrency: origCur !== baseCur ? baseCur : null,
+      fixedRate: origCur !== baseCur ? fxRate : null,
+      usesDisplayEstimate: false,
+    };
+  }
+
+  // Cas 2 : on affiche dans la devise de base du groupe -> montant figé en base + original en sous-ligne
+  if (dispCur === baseCur) {
+    return {
+      primaryCents: groupCents,
+      primaryCurrency: baseCur,
+      secondaryCents: origCur !== baseCur ? origCents : null,
+      secondaryCurrency: origCur !== baseCur ? origCur : null,
+      fixedRate: origCur !== baseCur ? fxRate : null,
+      usesDisplayEstimate: false,
+    };
+  }
+
+  // Cas 3 : dépense saisie en devise du groupe, affichée dans une autre devise (conversion d'affichage)
+  return {
+    primaryCents: convertDisplayCents(groupCents, baseCur, dispCur, displayFxRate),
+    primaryCurrency: dispCur,
+    secondaryCents: groupCents,
+    secondaryCurrency: baseCur,
+    fixedRate: origCur !== baseCur ? fxRate : null,
+    usesDisplayEstimate: true,
+  };
+}
+
+/**
  * Convertit un montant d'affichage entre CHF et EUR (ou toute devise supportée)
  * en centimes entiers, sans jamais modifier les montants stockés en base.
  * @param {number} cents

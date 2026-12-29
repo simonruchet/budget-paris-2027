@@ -20,7 +20,9 @@ export const CURRENCIES = [
   { code: "NOK", symbol: "kr", label: "Couronne norvégienne (NOK)", suffix: true },
 ];
 
-// Taux indicatifs par défaut vers CHF (l'utilisateur peut saisir le taux réel figé sur chaque dépense)
+// Taux indicatifs par défaut vers CHF (l'utilisateur peut saisir le montant réel débité ou le taux exact figé sur chaque dépense)
+export const DEFAULT_FX_REF_DATE = "2026-12-29";
+
 export const DEFAULT_RATES_TO_CHF = {
   CHF: 1.0,
   EUR: 0.932,

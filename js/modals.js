@@ -10,6 +10,7 @@ import {
   parseAmountToCents,
   convertToGroupCents,
   convertDisplayCents,
+  computeImpliedFxRate,
   formatCents,
   getLocalISODate,
   computeSplits,
@@ -17,6 +18,7 @@ import {
 import {
   escapeHtml,
   haptic,
+  formatDateFR,
   compressReceiptFile,
   formatErrorMessage,
 } from "./utils.js";
@@ -123,16 +125,32 @@ export function openExpenseModal(app, existingExpense = null) {
   const defaultPayerId =
     existingExpense?.payer_member_id || myMember?.id || members[0]?.id || "";
   const defaultOrigCur = existingExpense?.orig_currency || prefCur;
-  const defaultFxRate =
-    existingExpense?.fx_rate ??
-    (defaultOrigCur === "EUR" && baseCur === "CHF"
+  const suggestedRateFor = (fromCur) =>
+    fromCur === "EUR" && baseCur === "CHF"
       ? app.displayFxRate
-      : defaultOrigCur === "CHF" && baseCur === "EUR"
+      : fromCur === "CHF" && baseCur === "EUR"
       ? Number((1 / app.displayFxRate).toFixed(6))
-      : getSuggestedFxRate(defaultOrigCur, baseCur));
+      : getSuggestedFxRate(fromCur, baseCur);
+  const defaultFxRate = existingExpense?.fx_rate ?? suggestedRateFor(defaultOrigCur);
   const defaultAmountStr = isEdit
     ? (existingExpense.amount_orig_cents / 100).toFixed(2)
     : "";
+  const defaultGroupCents = isEdit
+    ? Math.trunc(Number(existingExpense.amount_group_cents) || 0)
+    : 0;
+  let manualGroupCents =
+    isEdit &&
+    defaultOrigCur !== baseCur &&
+    defaultGroupCents > 0 &&
+    defaultGroupCents !==
+      convertToGroupCents(existingExpense.amount_orig_cents, defaultFxRate, defaultOrigCur, baseCur)
+      ? defaultGroupCents
+      : null;
+  const hasCustomFx =
+    isEdit &&
+    defaultOrigCur !== baseCur &&
+    (manualGroupCents !== null ||
+      Math.abs(Number(defaultFxRate) - Number(suggestedRateFor(defaultOrigCur))) > 0.0005);
   const defaultDate = existingExpense?.expense_date || getLocalISODate();
   let selectedColor = existingExpense?.color || "";
 
@@ -250,17 +268,59 @@ export function openExpenseModal(app, existingExpense = null) {
         }>${curOptions}</select>
       </div>
 
-      <div class="field ${defaultOrigCur === baseCur ? "hidden" : ""}" id="mFxWrap">
-        <label for="mExpFxRate">Taux figé (1 <span id="mFxFromLabel">${escapeHtml(
-          defaultOrigCur
-        )}</span> → ${escapeHtml(baseCur)})</label>
-        <div class="amount-row">
-          <input type="text" inputmode="decimal" id="mExpFxRate" value="${escapeHtml(
-            String(defaultFxRate)
-          )}" ${!canWrite ? "disabled" : ""} />
-          <span class="badge badge-accent num" id="mConvertedPreview">0.00 ${escapeHtml(
-            baseCur
-          )}</span>
+      <div class="fx-block ${defaultOrigCur === baseCur ? "hidden" : ""}" id="mFxWrap">
+        <div class="fx-compact-bar">
+          <div class="fx-compact-info num" id="mFxCompactText">
+            = 0.00 ${escapeHtml(baseCur)}
+          </div>
+          ${
+            canWrite
+              ? `<button type="button" class="btn btn-sm fx-adjust-btn" id="mFxToggleBtn">${
+                  hasCustomFx ? "Masquer" : "Ajuster"
+                }</button>`
+              : ""
+          }
+        </div>
+        <div class="fx-override-panel ${hasCustomFx ? "" : "hidden"}" id="mFxOverridePanel">
+          <div class="fx-override-grid">
+            <div class="field">
+              <label for="mExpGroupAmount">Montant réel (${escapeHtml(baseCur)})</label>
+              <input
+                type="text"
+                inputmode="decimal"
+                class="num"
+                id="mExpGroupAmount"
+                value="${escapeHtml(
+                  defaultGroupCents > 0 ? (defaultGroupCents / 100).toFixed(2) : ""
+                )}"
+                placeholder="Ex. 218.35"
+                ${!canWrite ? "disabled" : ""}
+              />
+            </div>
+            <div class="field">
+              <label for="mExpFxRate">Taux (1 <span id="mFxFromLabel">${escapeHtml(
+                defaultOrigCur
+              )}</span> → ${escapeHtml(baseCur)})</label>
+              <input
+                type="text"
+                inputmode="decimal"
+                class="num"
+                id="mExpFxRate"
+                value="${escapeHtml(String(defaultFxRate))}"
+                ${!canWrite ? "disabled" : ""}
+              />
+            </div>
+          </div>
+          <div class="fx-override-foot">
+            <span class="card-sub">Figé sur cette dépense · réf. ${escapeHtml(
+              formatDateFR(app.displayFxUpdatedAt)
+            )}</span>
+            ${
+              canWrite
+                ? `<button type="button" class="fx-reset-link hidden" id="mFxResetBtn">Taux par défaut</button>`
+                : ""
+            }
+          </div>
         </div>
       </div>
 
@@ -368,9 +428,13 @@ export function openExpenseModal(app, existingExpense = null) {
   const amountInput = document.getElementById("mExpAmount");
   const curSelect = document.getElementById("mExpCurrency");
   const fxWrap = document.getElementById("mFxWrap");
+  const fxCompactText = document.getElementById("mFxCompactText");
+  const fxToggleBtn = document.getElementById("mFxToggleBtn");
+  const fxOverridePanel = document.getElementById("mFxOverridePanel");
+  const groupAmountInput = document.getElementById("mExpGroupAmount");
   const fxInput = document.getElementById("mExpFxRate");
   const fxFromLabel = document.getElementById("mFxFromLabel");
-  const convPreview = document.getElementById("mConvertedPreview");
+  const fxResetBtn = document.getElementById("mFxResetBtn");
   const splitContainer = document.getElementById("mSplitEditorContainer");
   const splitSummary = document.getElementById("mSplitSummary");
 
@@ -400,7 +464,11 @@ export function openExpenseModal(app, existingExpense = null) {
   function getGroupTotalCents() {
     const origCents = parseAmountToCents(amountInput.value);
     const origCur = curSelect.value;
-    const fx = origCur === baseCur ? 1 : Number(String(fxInput.value).replace(",", ".")) || 1;
+    if (origCur === baseCur) return origCents;
+    if (manualGroupCents !== null && manualGroupCents > 0) {
+      return manualGroupCents;
+    }
+    const fx = Number(String(fxInput.value).replace(",", ".")) || 1;
     return convertToGroupCents(origCents, fx, origCur, baseCur);
   }
 
@@ -414,15 +482,31 @@ export function openExpenseModal(app, existingExpense = null) {
     });
   }
 
-  function updateConversionUI() {
+  function updateConversionUI({ syncGroupField = true } = {}) {
     const origCur = curSelect.value;
     if (origCur === baseCur) {
       fxWrap.classList.add("hidden");
-    } else {
-      fxWrap.classList.remove("hidden");
-      fxFromLabel.textContent = origCur;
-      convPreview.textContent = formatCents(getGroupTotalCents(), baseCur);
+      return;
     }
+    fxWrap.classList.remove("hidden");
+    fxFromLabel.textContent = origCur;
+    const grpCents = getGroupTotalCents();
+    const rateNum = Number(String(fxInput.value).replace(",", ".")) || 1;
+    const refRate = suggestedRateFor(origCur);
+    const isCustom =
+      manualGroupCents !== null || Math.abs(rateNum - Number(refRate)) > 0.0005;
+
+    if (syncGroupField && groupAmountInput) {
+      groupAmountInput.value = grpCents > 0 ? (grpCents / 100).toFixed(2) : "";
+    }
+    if (fxCompactText) {
+      fxCompactText.innerHTML = `<strong>${escapeHtml(
+        formatCents(grpCents, baseCur)
+      )}</strong> <span class="card-sub">· 1 ${escapeHtml(origCur)} = ${rateNum.toFixed(
+        4
+      )} ${escapeHtml(baseCur)}${isCustom ? " (ajusté)" : " (figé)"}</span>`;
+    }
+    fxResetBtn?.classList.toggle("hidden", !isCustom);
   }
 
   function rebalancePercentages() {
@@ -452,8 +536,8 @@ export function openExpenseModal(app, existingExpense = null) {
     });
   }
 
-  function refreshSplitPreview() {
-    updateConversionUI();
+  function refreshSplitPreview(opts = {}) {
+    updateConversionUI(opts);
     const res = buildSplitResult();
     const shareByMember = new Map(res.splits.map((s) => [s.member_id, s.share_cents]));
 
@@ -574,20 +658,58 @@ export function openExpenseModal(app, existingExpense = null) {
     });
   });
 
-  curSelect.addEventListener("change", () => {
-    const c = curSelect.value;
-    const rate =
-      c === "EUR" && baseCur === "CHF"
-        ? app.displayFxRate
-        : c === "CHF" && baseCur === "EUR"
-        ? Number((1 / app.displayFxRate).toFixed(6))
-        : getSuggestedFxRate(c, baseCur);
-    fxInput.value = String(rate);
-    refreshSplitPreview();
+  fxToggleBtn?.addEventListener("click", () => {
+    haptic(6);
+    const isHidden = fxOverridePanel.classList.toggle("hidden");
+    fxToggleBtn.textContent = isHidden ? "Ajuster" : "Masquer";
+    if (!isHidden) groupAmountInput?.focus();
   });
 
-  amountInput.addEventListener("input", refreshSplitPreview);
-  fxInput.addEventListener("input", refreshSplitPreview);
+  fxResetBtn?.addEventListener("click", () => {
+    haptic(6);
+    manualGroupCents = null;
+    fxInput.value = String(suggestedRateFor(curSelect.value));
+    refreshSplitPreview({ syncGroupField: true });
+  });
+
+  curSelect.addEventListener("change", () => {
+    const c = curSelect.value;
+    manualGroupCents = null;
+    fxInput.value = String(suggestedRateFor(c));
+    refreshSplitPreview({ syncGroupField: true });
+  });
+
+  amountInput.addEventListener("input", () => {
+    // Si l'utilisateur a saisi un montant réel débité fixe, on recalcule le taux implicite exact
+    if (manualGroupCents !== null && manualGroupCents > 0 && curSelect.value !== baseCur) {
+      const origCents = parseAmountToCents(amountInput.value);
+      if (origCents > 0) {
+        fxInput.value = String(computeImpliedFxRate(origCents, manualGroupCents));
+      }
+      refreshSplitPreview({ syncGroupField: false });
+      return;
+    }
+    refreshSplitPreview({ syncGroupField: true });
+  });
+
+  groupAmountInput?.addEventListener("input", () => {
+    const grpCents = parseAmountToCents(groupAmountInput.value);
+    const origCents = parseAmountToCents(amountInput.value);
+    if (grpCents > 0) {
+      manualGroupCents = grpCents;
+      if (origCents > 0) {
+        fxInput.value = String(computeImpliedFxRate(origCents, grpCents));
+      }
+    } else {
+      manualGroupCents = null;
+    }
+    refreshSplitPreview({ syncGroupField: false });
+  });
+
+  fxInput.addEventListener("input", () => {
+    manualGroupCents = null;
+    refreshSplitPreview({ syncGroupField: true });
+  });
 
   document.getElementById("mExpReceiptFile")?.addEventListener("change", (e) => {
     pendingReceiptFile = e.target.files?.[0] || null;
@@ -630,16 +752,18 @@ export function openExpenseModal(app, existingExpense = null) {
     const title = document.getElementById("mExpTitle").value.trim();
     const origCents = parseAmountToCents(amountInput.value);
     const origCurrency = curSelect.value;
+    const groupCents = getGroupTotalCents();
     const fxRate =
       origCurrency === baseCur
         ? 1
+        : manualGroupCents !== null && origCents > 0 && groupCents > 0
+        ? computeImpliedFxRate(origCents, groupCents)
         : Number(String(fxInput.value).replace(",", "."));
-    if (!title || origCents <= 0 || !Number.isFinite(fxRate) || fxRate <= 0) {
+    if (!title || origCents <= 0 || groupCents <= 0 || !Number.isFinite(fxRate) || fxRate <= 0) {
       app.toast("Vérifie le montant et le titre.", true);
       return;
     }
 
-    const groupCents = convertToGroupCents(origCents, fxRate, origCurrency, baseCur);
     const splitRes = buildSplitResult();
     if (!splitRes.valid) {
       app.toast(splitRes.error, true);
@@ -1687,5 +1811,56 @@ export function openRecurringModal(app, rule = null) {
       btn.disabled = false;
       app.toast(formatErrorMessage(err), true);
     }
+  });
+}
+
+
+// ============================================================================
+// TIROIR : TAUX D'AFFICHAGE CHF ↔ EUR (ne modifie jamais les dépenses figées)
+// ============================================================================
+
+export function openDisplayFxModal(app) {
+  const html = `
+    <form id="displayFxModalForm" class="form-stack">
+      <div class="field">
+        <label for="dfxRate">Taux d'affichage (1 € = ? CHF)</label>
+        <input
+          type="text"
+          inputmode="decimal"
+          class="num"
+          id="dfxRate"
+          value="${escapeHtml(String(app.displayFxRate))}"
+          placeholder="Ex. 0.951"
+          required
+        />
+        <span class="card-sub">
+          Référence actuelle : ${escapeHtml(formatDateFR(app.displayFxUpdatedAt))} · Sert uniquement à convertir l'affichage global CHF/EUR. Les dépenses déjà enregistrées gardent leur taux figé.
+        </span>
+      </div>
+      <div class="btn-row">
+        <button type="button" class="btn" id="dfxResetBtn">Par défaut (0.932)</button>
+        <button type="submit" class="btn btn-primary" style="flex:1">Enregistrer</button>
+      </div>
+    </form>
+  `;
+
+  openModal("Taux d'affichage", html);
+
+  const input = document.getElementById("dfxRate");
+  document.getElementById("dfxResetBtn")?.addEventListener("click", () => {
+    haptic(6);
+    input.value = "0.932";
+  });
+
+  document.getElementById("displayFxModalForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const val = Number(String(input.value).replace(",", "."));
+    if (!Number.isFinite(val) || val <= 0) {
+      app.toast("Taux invalide", true);
+      return;
+    }
+    haptic(10);
+    app.updateDisplayFxRate(val);
+    closeModal();
   });
 }

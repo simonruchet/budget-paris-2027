@@ -1,5 +1,6 @@
 import {
   LOCAL_PREFS_KEY,
+  DEFAULT_FX_REF_DATE,
   PROFILE_COLORS,
   ROLE_LABELS,
   SPLIT_MODE_LABELS,
@@ -10,6 +11,8 @@ import {
   formatCents,
   convertToGroupCents,
   convertDisplayCents,
+  getExpenseDisplayAmounts,
+  getLocalISODate,
   computeSplits,
   computeMemberBalances,
   computeMinimalSettlements,
@@ -56,6 +59,7 @@ import {
   openSettlementModal,
   openCategoryModal,
   openRecurringModal,
+  openDisplayFxModal,
 } from "./modals.js";
 
 class LifeApp {
@@ -69,6 +73,7 @@ class LifeApp {
     const prefs = this.loadPrefs();
     this.displayCurrency = prefs.displayCurrency || "CHF";
     this.displayFxRate = Number(prefs.displayFxRate) > 0 ? Number(prefs.displayFxRate) : 0.932;
+    this.displayFxUpdatedAt = prefs.displayFxUpdatedAt || DEFAULT_FX_REF_DATE;
 
     this.groups = [];
     this.activeGroupId = null;
@@ -305,10 +310,7 @@ class LifeApp {
     this.onId("displayFxRateInput", "change", (e) => {
       const val = Number(String(e.target.value).replace(",", "."));
       if (val > 0) {
-        this.displayFxRate = val;
-        this.savePrefs({ displayFxRate: val });
-        if (this.data.group) this.renderAll();
-        this.toast(`1 € = ${val} CHF`);
+        this.updateDisplayFxRate(val);
       }
     });
 
@@ -1440,6 +1442,46 @@ class LifeApp {
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
+  updateDisplayFxRate(val) {
+    const clean = Number(Number(val).toFixed(6));
+    if (!Number.isFinite(clean) || clean <= 0) return;
+    this.displayFxRate = clean;
+    this.displayFxUpdatedAt = getLocalISODate();
+    this.savePrefs({ displayFxRate: clean, displayFxUpdatedAt: this.displayFxUpdatedAt });
+    const fxEl = document.getElementById("displayFxRateInput");
+    if (fxEl) fxEl.value = String(clean);
+    if (this.data.group) this.renderAll();
+    this.toast(`1 € = ${clean} CHF`);
+  }
+
+  renderFxRefStrip() {
+    const strip = document.getElementById("fxRefStrip");
+    const metaEl = document.getElementById("displayFxRefMeta");
+    if (metaEl) {
+      metaEl.textContent = `Réf. ${formatDateFR(this.displayFxUpdatedAt)} · Affichage uniquement (les dépenses gardent leur taux figé).`;
+    }
+    if (!strip) return;
+    const baseCur = this.data.group?.base_currency || "CHF";
+    if (!this.data.group || this.displayCurrency === baseCur) {
+      strip.classList.add("hidden");
+      strip.innerHTML = "";
+      return;
+    }
+    strip.classList.remove("hidden");
+    strip.innerHTML = `
+      <span class="num">Affichage ${escapeHtml(this.displayCurrency)} · 1 € = ${escapeHtml(
+        String(this.displayFxRate)
+      )} CHF <span style="color:var(--muted-light)">(${escapeHtml(
+        formatDateFR(this.displayFxUpdatedAt)
+      )})</span></span>
+      <button type="button" class="fx-reset-link" id="openDisplayFxBtn">Modifier</button>
+    `;
+    document.getElementById("openDisplayFxBtn")?.addEventListener("click", () => {
+      haptic(6);
+      openDisplayFxModal(this);
+    });
+  }
+
   renderAll() {
     const hasGroup = Boolean(this.data.group);
     document.getElementById("noGroupView").classList.toggle("hidden", hasGroup);
@@ -1453,6 +1495,7 @@ class LifeApp {
     document.getElementById("homeAddExpBtn").classList.toggle("hidden", !canWrite);
 
     this.updatePendingBadge();
+    this.renderFxRefStrip();
 
     if (!hasGroup) {
       document.getElementById("topbarGroupName").textContent = "Life";
@@ -1494,7 +1537,16 @@ class LifeApp {
       splitTxt = `${expSplits.length}/${members.length}`;
     }
 
-    const showOrig = exp.orig_currency && exp.orig_currency !== this.displayCurrency;
+    const disp = getExpenseDisplayAmounts(exp, baseCur, this.displayCurrency, this.displayFxRate);
+    const subParts = [];
+    if (disp.secondaryCents !== null && disp.secondaryCurrency) {
+      subParts.push(formatCents(disp.secondaryCents, disp.secondaryCurrency));
+    }
+    if (disp.fixedRate !== null) {
+      subParts.push(`taux ${Number(disp.fixedRate).toFixed(4)}`);
+    } else if (disp.usesDisplayEstimate) {
+      subParts.push("indicatif");
+    }
 
     return `
       <div class="exp-card" data-open-expense="${escapeHtml(
@@ -1521,12 +1573,12 @@ class LifeApp {
           </div>
         </div>
         <div class="exp-right">
-          <div class="exp-amount num">${escapeHtml(this.fmtAmount(exp.amount_group_cents))}</div>
+          <div class="exp-amount num">${escapeHtml(
+            formatCents(disp.primaryCents, disp.primaryCurrency)
+          )}</div>
           ${
-            showOrig
-              ? `<div class="exp-orig num">${escapeHtml(
-                  formatCents(exp.amount_orig_cents, exp.orig_currency)
-                )}${exp.orig_currency !== baseCur ? ` · ${Number(exp.fx_rate).toFixed(3)}` : ""}</div>`
+            subParts.length
+              ? `<div class="exp-orig num">${escapeHtml(subParts.join(" · "))}</div>`
               : ""
           }
         </div>
