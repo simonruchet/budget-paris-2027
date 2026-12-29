@@ -135,13 +135,27 @@ class LifeApp {
   }
 
   /**
+   * Indique si la devise d'affichage active diffère de la devise de base du groupe.
+   */
+  isDisplayConverted() {
+    const baseCur = (this.data.group?.base_currency || "CHF").toUpperCase();
+    const dispCur = (this.displayCurrency || baseCur).toUpperCase();
+    return Boolean(this.data.group) && dispCur !== baseCur;
+  }
+
+  /**
    * Formate un montant stocké dans la devise de base du groupe vers la devise d'affichage active (CHF/EUR).
+   * Passe `{ approxIfConverted: true }` pour préfixer par `≈ ` lorsqu'il s'agit d'une conversion d'affichage.
    */
   fmtAmount(baseCents, opts = {}) {
     const baseCur = this.data.group?.base_currency || "CHF";
     const dispCur = this.displayCurrency || baseCur;
     const converted = convertDisplayCents(baseCents, baseCur, dispCur, this.displayFxRate);
-    return formatCents(converted, dispCur, opts);
+    const formatted = formatCents(converted, dispCur, opts);
+    if (opts.approxIfConverted && this.isDisplayConverted() && converted !== 0) {
+      return `≈ ${formatted}`;
+    }
+    return formatted;
   }
 
   toast(message, isError = false) {
@@ -1538,14 +1552,23 @@ class LifeApp {
     }
 
     const disp = getExpenseDisplayAmounts(exp, baseCur, this.displayCurrency, this.displayFxRate);
-    const subParts = [];
-    if (disp.secondaryCents !== null && disp.secondaryCurrency) {
-      subParts.push(formatCents(disp.secondaryCents, disp.secondaryCurrency));
-    }
-    if (disp.fixedRate !== null) {
-      subParts.push(`taux ${Number(disp.fixedRate).toFixed(4)}`);
-    } else if (disp.usesDisplayEstimate) {
-      subParts.push("indicatif");
+    const primaryLabel = `${disp.usesDisplayEstimate ? "≈ " : ""}${formatCents(
+      disp.primaryCents,
+      disp.primaryCurrency
+    )}`;
+
+    let secondaryLabel = "";
+    if (disp.usesDisplayEstimate && disp.secondaryCents !== null && disp.secondaryCurrency) {
+      secondaryLabel = `Payé ${formatCents(disp.secondaryCents, disp.secondaryCurrency)}`;
+    } else {
+      const subParts = [];
+      if (disp.secondaryCents !== null && disp.secondaryCurrency) {
+        subParts.push(formatCents(disp.secondaryCents, disp.secondaryCurrency));
+      }
+      if (disp.fixedRate !== null) {
+        subParts.push(`taux ${Number(disp.fixedRate).toFixed(4)}`);
+      }
+      secondaryLabel = subParts.join(" · ");
     }
 
     return `
@@ -1573,12 +1596,14 @@ class LifeApp {
           </div>
         </div>
         <div class="exp-right">
-          <div class="exp-amount num">${escapeHtml(
-            formatCents(disp.primaryCents, disp.primaryCurrency)
+          <div class="exp-amount num ${disp.usesDisplayEstimate ? "is-est" : ""}">${escapeHtml(
+            primaryLabel
           )}</div>
           ${
-            subParts.length
-              ? `<div class="exp-orig num">${escapeHtml(subParts.join(" · "))}</div>`
+            secondaryLabel
+              ? `<div class="exp-orig num ${disp.usesDisplayEstimate ? "is-paid" : ""}">${escapeHtml(
+                  secondaryLabel
+                )}</div>`
               : ""
           }
         </div>
@@ -1667,8 +1692,12 @@ class LifeApp {
     if (gb.capCents > 0) {
       const remLabel =
         gb.remainingCents < 0
-          ? `<span class="neg">+${escapeHtml(this.fmtAmount(-gb.remainingCents))} dépassé</span>`
-          : `<span class="pos">${escapeHtml(this.fmtAmount(gb.remainingCents))} restants</span>`;
+          ? `<span class="neg">+${escapeHtml(
+              this.fmtAmount(-gb.remainingCents, { approxIfConverted: true })
+            )} dépassé</span>`
+          : `<span class="pos">${escapeHtml(
+              this.fmtAmount(gb.remainingCents, { approxIfConverted: true })
+            )} restants</span>`;
       gbCard.innerHTML = `
         <div class="card-header" style="margin-bottom:4px">
           <h2 class="card-title">💰 Budget max</h2>
@@ -1683,8 +1712,10 @@ class LifeApp {
         <div class="budget-big-row">
           <div class="budget-big-val num">${remLabel}</div>
           <span class="card-sub num">${escapeHtml(
-            this.fmtAmount(gb.spentCents, { compact: true })
-          )} / ${escapeHtml(this.fmtAmount(gb.capCents, { compact: true }))}</span>
+            this.fmtAmount(gb.spentCents, { compact: true, approxIfConverted: true })
+          )} / ${escapeHtml(
+            this.fmtAmount(gb.capCents, { compact: true, approxIfConverted: true })
+          )}</span>
         </div>
         <div class="progress-track">
           <div class="progress-fill" style="width:${gb.pctBar}%;background:${barColor}"></div>
@@ -1818,7 +1849,7 @@ class LifeApp {
 
     document.getElementById("expensesSummaryText").textContent = `${items.length} dépense${
       items.length > 1 ? "s" : ""
-    } • ${this.fmtAmount(subtotalCents)}`;
+    } • ${this.fmtAmount(subtotalCents, { approxIfConverted: true })}`;
     document.getElementById("clearFiltersBtn").classList.toggle("hidden", !hasActiveFilter);
 
     const listEl = document.getElementById("expensesList");
@@ -1967,6 +1998,8 @@ class LifeApp {
     );
 
     // 1. Budget max global (carte clé sombre)
+    const baseCur = group.base_currency || "CHF";
+    const isConv = this.isDisplayConverted();
     const gb = computeGlobalBudgetStatus(group.global_budget_cents, totalSpentCents);
     const barColor =
       gb.status === "over"
@@ -1993,8 +2026,14 @@ class LifeApp {
               <div class="budget-big-val num ${gb.remainingCents < 0 ? "neg" : "pos"}">
                 ${
                   gb.remainingCents < 0
-                    ? "+" + escapeHtml(this.fmtAmount(-gb.remainingCents)) + " dépassé"
-                    : escapeHtml(this.fmtAmount(gb.remainingCents)) + " restants"
+                    ? "+" +
+                      escapeHtml(
+                        this.fmtAmount(-gb.remainingCents, { approxIfConverted: true })
+                      ) +
+                      " dépassé"
+                    : escapeHtml(
+                        this.fmtAmount(gb.remainingCents, { approxIfConverted: true })
+                      ) + " restants"
                 }
               </div>
               <span class="badge ${
@@ -2008,13 +2047,19 @@ class LifeApp {
             <div class="progress-track">
               <div class="progress-fill" style="width:${gb.pctBar}%;background:${barColor}"></div>
             </div>
-            <div class="cat-foot num">
-              <span>Dépensé : ${escapeHtml(this.fmtAmount(gb.spentCents))}</span>
-              <span>Plafond : ${escapeHtml(this.fmtAmount(gb.capCents, { compact: true }))}</span>
+            <div class="cat-foot num" style="flex-wrap:wrap">
+              <span>Dépensé : ${escapeHtml(
+                this.fmtAmount(gb.spentCents, { approxIfConverted: true })
+              )}</span>
+              <span>${
+                isConv
+                  ? `Plafond : ${escapeHtml(formatCents(gb.capCents, baseCur, { compact: true }))}`
+                  : `Plafond : ${escapeHtml(this.fmtAmount(gb.capCents, { compact: true }))}`
+              }</span>
             </div>
           `
           : `<div class="card-sub">Aucun plafond global — dépensé : <strong class="num">${escapeHtml(
-              this.fmtAmount(totalSpentCents)
+              this.fmtAmount(totalSpentCents, { approxIfConverted: true })
             )}</strong></div>`
       }
     `;
@@ -2036,10 +2081,12 @@ class LifeApp {
         <div>
           <h2 class="card-title">🎓 Bourses</h2>
           <div class="card-sub num">
-            Total : <strong>${escapeHtml(this.fmtAmount(totalGrantsCents, { compact: true }))}</strong>${
+            Total : <strong>${escapeHtml(
+              this.fmtAmount(totalGrantsCents, { compact: true, approxIfConverted: true })
+            )}</strong>${
       grantsGapCents !== null
         ? ` • Écart vs budget max : <strong class="${grantsGapCents >= 0 ? "pos" : "neg"}">${escapeHtml(
-            this.fmtAmount(grantsGapCents, { showSign: true, compact: true })
+            this.fmtAmount(grantsGapCents, { showSign: true, compact: true, approxIfConverted: true })
           )}</strong>`
         : ""
     }
@@ -2058,7 +2105,10 @@ class LifeApp {
               </div>
               <div class="btn-row" style="align-items:center">
                 <strong class="num">${escapeHtml(
-                  this.fmtAmount(m.initial_grant_cents || 0, { compact: true })
+                  this.fmtAmount(m.initial_grant_cents || 0, {
+                    compact: true,
+                    approxIfConverted: true,
+                  })
                 )}</strong>
                 ${
                   canEditM
@@ -2108,10 +2158,12 @@ class LifeApp {
                 </div>
                 <div class="btn-row" style="align-items:center">
                   <span class="num" style="font-size:0.86rem">
-                    <strong>${escapeHtml(this.fmtAmount(c.spentCents))}</strong>${
+                    <strong>${escapeHtml(
+                      this.fmtAmount(c.spentCents, { approxIfConverted: true })
+                    )}</strong>${
               c.budgetCents > 0
                 ? ` <span style="color:var(--muted)">/ ${escapeHtml(
-                    this.fmtAmount(c.budgetCents, { compact: true })
+                    this.fmtAmount(c.budgetCents, { compact: true, approxIfConverted: true })
                   )}</span>`
                 : ""
             }
@@ -2133,13 +2185,23 @@ class LifeApp {
                   : ""
               }
               <div class="cat-foot">
-                <span>${c.budgetCents > 0 ? `${c.pctRaw}%` : "Sans plafond"}</span>
+                <span>${c.budgetCents > 0 ? `${c.pctRaw}%` : "Sans plafond"}${
+              isConv && c.budgetCents > 0
+                ? ` · Plafond ${escapeHtml(formatCents(c.budgetCents, baseCur, { compact: true }))}`
+                : ""
+            }</span>
                 ${
                   c.budgetCents > 0
                     ? `<span class="num ${c.remainingCents < 0 ? "neg" : ""}">${
                         c.remainingCents < 0
-                          ? "+" + escapeHtml(this.fmtAmount(-c.remainingCents))
-                          : "Reste " + escapeHtml(this.fmtAmount(c.remainingCents))
+                          ? "+" +
+                            escapeHtml(
+                              this.fmtAmount(-c.remainingCents, { approxIfConverted: true })
+                            )
+                          : "Reste " +
+                            escapeHtml(
+                              this.fmtAmount(c.remainingCents, { approxIfConverted: true })
+                            )
                       }</span>`
                     : ""
                 }

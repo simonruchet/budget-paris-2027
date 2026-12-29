@@ -1123,10 +1123,19 @@ body.sheet-open {
   color: var(--text);
 }
 
+.exp-amount.is-est {
+  color: var(--text-secondary);
+}
+
 .exp-orig {
   font-size: 0.73rem;
   color: var(--muted);
   margin-top: 2px;
+}
+
+.exp-orig.is-paid {
+  color: var(--text-secondary);
+  font-weight: 600;
 }
 
 /* ---------- Settlements & Members ---------- */
