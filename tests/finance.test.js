@@ -7,6 +7,7 @@ import {
   parseCategoryBudgetMeta,
   encodeCategoryBudgetMeta,
   computeCategoryDisplay,
+  computeBudgetTrackedTotals,
   formatCents,
   computeSplits,
   computeMemberBalances,
@@ -271,6 +272,29 @@ assertEq(coursesInEur.capIsApprox, false, "Courses cap in EUR -> NO ≈");
 const coursesInChf = computeCategoryDisplay(coursesBudget, [coursesExp], "CHF", "CHF", 0.932);
 assertEq(coursesInChf.spentIsApprox, true, "Courses spent in CHF -> HAS ≈ (paid in EUR)");
 assertEq(coursesInChf.capIsApprox, true, "Courses cap in CHF -> HAS ≈ (budget fixed in EUR)");
+
+// 13e. Catégorie exclue du budget général (ex. Dépenses Simon / argent de poche)
+const persoHint = encodeCategoryBudgetMeta("", "CHF", 0, { excludeFromGlobalBudget: true });
+const parsedPerso = parseCategoryBudgetMeta({ hint: persoHint, budget_cents: 0 }, "CHF");
+assertEq(parsedPerso.excludeFromGlobalBudget, true, "Perso category flagged excludeFromGlobalBudget");
+const parsedDefault = parseCategoryBudgetMeta({ hint: logementHint, budget_cents: 558000 }, "CHF");
+assertEq(parsedDefault.excludeFromGlobalBudget, false, "Standard category included by default");
+
+const trackedRes = computeBudgetTrackedTotals(
+  [
+    { id: "c-log", hint: logementHint },
+    { id: "c-perso", hint: persoHint },
+  ],
+  [
+    { id: "e1", category_id: "c-log", amount_group_cents: 100000 },
+    { id: "e2", category_id: "c-perso", amount_group_cents: 25000 },
+    { id: "e3", category_id: null, amount_group_cents: 5000 },
+  ],
+  "CHF"
+);
+assertEq(trackedRes.includedSpentCents, 105000, "Global budget includes standard + uncategorized (1050.00)");
+assertEq(trackedRes.excludedSpentCents, 25000, "Personal category tracked separately as excluded (250.00)");
+assertEq(trackedRes.totalSpentCents, 130000, "Total spent remains 1300.00");
 
 // 14. Budget général (ok / warn / over / neutral)
 assertEq(computeGlobalBudgetStatus(100000, 50000).status, "ok", "Global budget 50% ok");

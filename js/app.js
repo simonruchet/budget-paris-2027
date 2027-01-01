@@ -13,6 +13,7 @@ import {
   convertDisplayCents,
   getExpenseDisplayAmounts,
   computeCategoryDisplay,
+  computeBudgetTrackedTotals,
   getLocalISODate,
   computeSplits,
   computeMemberBalances,
@@ -52,6 +53,7 @@ import {
 import { demoStore } from "./demo-store.js";
 import {
   closeModal,
+  openConfirmSheet,
   openExpenseModal,
   openMemberProfileModal,
   openAddMemberModal,
@@ -59,6 +61,7 @@ import {
   openGroupSwitcherModal,
   openSettlementModal,
   openCategoryModal,
+  openCategoryDetailModal,
   openRecurringModal,
   openDisplayFxModal,
 } from "./modals.js";
@@ -87,6 +90,7 @@ class LifeApp {
     this.selectedCategoryId = "all"; // "all" ou uuid
     this.expenseSearch = "";
     this.expenseSort = "date_desc";
+    this.expensesVisibleLimit = 25;
 
     // Dernier snapshot serveur brut + vue projetée avec file hors-ligne
     this.lastServerData = null;
@@ -395,10 +399,10 @@ class LifeApp {
       this.bootAuthenticated();
     });
     this.onId("bannerResetCacheBtn", "click", () => {
-      if (typeof window.__lifeHardReset === "function") window.__lifeHardReset();
+      this.confirmResetCache();
     });
     this.onId("accountResetCacheBtn", "click", () => {
-      if (typeof window.__lifeHardReset === "function") window.__lifeHardReset();
+      this.confirmResetCache();
     });
     this.onId("bannerSignOutBtn", "click", async () => {
       try {
@@ -426,10 +430,12 @@ class LifeApp {
     // Filtres & recherche dépenses
     this.onId("expenseSearchInput", "input", (e) => {
       this.expenseSearch = e.target.value;
+      this.expensesVisibleLimit = 25;
       this.renderExpenses();
     });
     this.onId("expenseSortSelect", "change", (e) => {
       this.expenseSort = e.target.value;
+      this.expensesVisibleLimit = 25;
       this.renderExpenses();
     });
     this.onId("clearFiltersBtn", "click", () => {
@@ -437,6 +443,7 @@ class LifeApp {
       this.selectedMemberIds.clear();
       this.selectedCategoryId = "all";
       this.expenseSearch = "";
+      this.expensesVisibleLimit = 25;
       const sEl = document.getElementById("expenseSearchInput");
       if (sEl) sEl.value = "";
       this.renderExpenses();
@@ -539,20 +546,28 @@ class LifeApp {
       const ok = await copyToClipboard(text);
       this.toast(ok ? "Copié ✓" : "Copie impossible", !ok);
     });
-    this.onId("importLegacyBtn", "click", async () => {
+    this.onId("importLegacyBtn", "click", () => {
       if (this.isDemoMode || !this.canWrite()) return;
-      if (!confirm("Importer les anciennes dépenses de `paris_expenses` ?")) return;
-      try {
-        const count = await sbApi.importLegacyParisExpenses(
-          this.data.group,
-          this.data.members,
-          this.data.categories
-        );
-        await this.refreshActiveGroup();
-        this.toast(count > 0 ? `${count} importée(s) ✓` : "Rien à importer");
-      } catch (err) {
-        this.toast(formatErrorMessage(err), true);
-      }
+      openConfirmSheet({
+        title: "Importer l'ancien historique ?",
+        message: "Importer les anciennes dépenses de `paris_expenses` dans ce groupe ?",
+        note: "Aucune dépense actuelle ne sera supprimée.",
+        confirmLabel: "Importer",
+        cancelLabel: "Annuler",
+        onConfirm: async () => {
+          try {
+            const count = await sbApi.importLegacyParisExpenses(
+              this.data.group,
+              this.data.members,
+              this.data.categories
+            );
+            await this.refreshActiveGroup();
+            this.toast(count > 0 ? `${count} importée(s) ✓` : "Rien à importer");
+          } catch (err) {
+            this.toast(formatErrorMessage(err), true);
+          }
+        },
+      });
     });
     this.onId("signOutBtn", "click", async () => {
       if (this.isDemoMode) {
@@ -560,13 +575,29 @@ class LifeApp {
         this.showAuthScreen();
         return;
       }
-      try {
-        await sbApi.signOut();
-        this.session = null;
-        this.showAuthScreen();
-      } catch (err) {
-        this.toast(formatErrorMessage(err), true);
+      const pending = getOutbox().length;
+      const doSignOut = async () => {
+        try {
+          await sbApi.signOut();
+          this.session = null;
+          this.showAuthScreen();
+        } catch (err) {
+          this.toast(formatErrorMessage(err), true);
+        }
+      };
+      if (pending > 0) {
+        openConfirmSheet({
+          title: "Modifications non synchronisées",
+          message: `Tu as ${pending} modification(s) hors-ligne en attente d'envoi.`,
+          note: "Reconnecte-toi au réseau avant de te déconnecter si tu veux les envoyer maintenant.",
+          confirmLabel: "Se déconnecter quand même",
+          cancelLabel: "Annuler",
+          danger: true,
+          onConfirm: doSignOut,
+        });
+        return;
       }
+      await doSignOut();
     });
 
     // Retour Wi-Fi / 4G & sortie de veille : reconnexion auto + replay file hors-ligne
@@ -744,11 +775,33 @@ class LifeApp {
     }
   }
 
+  confirmResetCache() {
+    const pending = this.isDemoMode ? 0 : getOutbox().length;
+    openConfirmSheet({
+      title: "Vider le cache de l'app ?",
+      message:
+        "Cette action recharge uniquement les fichiers de l'application (interface) sur ce téléphone.\nToutes tes dépenses, budgets, catégories et groupes enregistrés sur le serveur sont conservés intacts.",
+      note:
+        pending > 0
+          ? `Attention : ${pending} modification(s) hors-ligne ne sont pas encore envoyées. Synchronise d'abord si possible.`
+          : "Aucune donnée enregistrée dans Life ne sera supprimée.",
+      confirmLabel: "Vider le cache & recharger",
+      cancelLabel: "Annuler",
+      danger: pending > 0,
+      onConfirm: () => {
+        if (typeof window.__lifeHardReset === "function") {
+          window.__lifeHardReset();
+        }
+      },
+    });
+  }
+
   async selectGroup(groupId) {
     this.activeGroupId = groupId;
     this.selectedMemberIds.clear();
     this.selectedCategoryId = "all";
     this.expenseSearch = "";
+    this.expensesVisibleLimit = 25;
     const searchEl = document.getElementById("expenseSearchInput");
     if (searchEl) searchEl.value = "";
     this.savePrefs({ activeGroupId: groupId });
@@ -1256,7 +1309,7 @@ class LifeApp {
     }
   }
 
-  async handleApplyStarterTemplate() {
+  handleApplyStarterTemplate() {
     if (!this.canWrite()) return;
     const existingNames = new Set(
       this.data.categories.map((c) => (c.short_label || c.label || "").toLowerCase())
@@ -1268,23 +1321,32 @@ class LifeApp {
       this.toast("Les catégories de base sont déjà présentes");
       return;
     }
-    try {
-      for (const item of toAdd) {
-        if (this.isDemoMode) demoStore.saveCategory(this.activeGroupId, item);
-        else await sbApi.saveCategory(this.activeGroupId, item);
-      }
-      // Si aucun budget max n'est encore défini, propose le total du template
-      if (!this.data.group.global_budget_cents) {
-        const sum = STARTER_BUDGET_TEMPLATE.reduce((s, c) => s + c.budget_cents, 0);
-        await this.handleUpdateGlobalBudget(sum);
-      } else {
-        await this.refreshActiveGroup({ silent: true });
-      }
-      haptic(14);
-      this.toast(`${toAdd.length} catégorie(s) ajoutée(s) ✓`);
-    } catch (err) {
-      this.toast(formatErrorMessage(err), true);
-    }
+    const names = toAdd.map((t) => t.short_label).join(", ");
+    openConfirmSheet({
+      title: "Ajouter les catégories de base ?",
+      message: `Ajouter uniquement les catégories manquantes : ${names}.`,
+      note: "Aucune catégorie existante, aucun budget ni aucune dépense ne seront supprimés ou modifiés.",
+      confirmLabel: `Ajouter (${toAdd.length})`,
+      cancelLabel: "Annuler",
+      onConfirm: async () => {
+        try {
+          for (const item of toAdd) {
+            if (this.isDemoMode) demoStore.saveCategory(this.activeGroupId, item);
+            else await sbApi.saveCategory(this.activeGroupId, item);
+          }
+          if (!this.data.group.global_budget_cents) {
+            const sum = STARTER_BUDGET_TEMPLATE.reduce((s, c) => s + c.budget_cents, 0);
+            await this.handleUpdateGlobalBudget(sum);
+          } else {
+            await this.refreshActiveGroup({ silent: true });
+          }
+          haptic(14);
+          this.toast(`${toAdd.length} catégorie(s) ajoutée(s) ✓`);
+        } catch (err) {
+          this.toast(formatErrorMessage(err), true);
+        }
+      },
+    });
   }
 
   async handleSaveRecurring(rule) {
@@ -1682,8 +1744,10 @@ class LifeApp {
       });
     });
 
-    // Carte Budget global
-    const gb = computeGlobalBudgetStatus(group.global_budget_cents, totalSpentCents);
+    // Carte Budget global (exclut les catégories marquées hors-budget, ex. dépenses perso)
+    const baseCur = group.base_currency || "CHF";
+    const tracked = computeBudgetTrackedTotals(categories, expenses, baseCur);
+    const gb = computeGlobalBudgetStatus(group.global_budget_cents, tracked.includedSpentCents);
     const barColor =
       gb.status === "over"
         ? "var(--rose)"
@@ -1723,6 +1787,13 @@ class LifeApp {
         <div class="progress-track">
           <div class="progress-fill" style="width:${gb.pctBar}%;background:${barColor}"></div>
         </div>
+        ${
+          tracked.excludedSpentCents > 0
+            ? `<div class="card-sub num" style="margin-top:6px">Hors budget : ${escapeHtml(
+                this.fmtAmount(tracked.excludedSpentCents, { approxIfConverted: true })
+              )}</div>`
+            : ""
+        }
       `;
     } else {
       gbCard.innerHTML = `
@@ -1804,6 +1875,7 @@ class LifeApp {
         } else {
           this.selectedMemberIds.add(val);
         }
+        this.expensesVisibleLimit = 25;
         this.renderExpenses();
       });
     });
@@ -1830,6 +1902,7 @@ class LifeApp {
         haptic(6);
         const val = btn.dataset.cfilter;
         this.selectedCategoryId = this.selectedCategoryId === val ? "all" : val;
+        this.expensesVisibleLimit = 25;
         this.renderExpenses();
       });
     });
@@ -1861,15 +1934,39 @@ class LifeApp {
       return;
     }
 
-    listEl.innerHTML = items
-      .map((e) => this.renderExpenseCardHtml(e, memberById, catById, splitsByExp))
-      .join("");
+    const visibleItems = items.slice(0, this.expensesVisibleLimit);
+    const remainingCount = items.length - visibleItems.length;
+
+    listEl.innerHTML =
+      visibleItems
+        .map((e) => this.renderExpenseCardHtml(e, memberById, catById, splitsByExp))
+        .join("") +
+      (remainingCount > 0
+        ? `<div class="load-more-bar">
+            <button type="button" class="btn btn-sm" id="loadMoreExpensesBtn" style="flex:1">
+              Voir plus (${visibleItems.length} / ${items.length})
+            </button>
+            <button type="button" class="btn btn-sm" id="showAllExpensesBtn">Tout afficher</button>
+          </div>`
+        : "");
 
     listEl.querySelectorAll("[data-open-expense]").forEach((card) => {
       card.addEventListener("click", () => {
         const exp = expenses.find((x) => x.id === card.dataset.openExpense);
         if (exp) openExpenseModal(this, exp);
       });
+    });
+
+    document.getElementById("loadMoreExpensesBtn")?.addEventListener("click", () => {
+      haptic(6);
+      this.expensesVisibleLimit += 25;
+      this.renderExpenses();
+    });
+
+    document.getElementById("showAllExpensesBtn")?.addEventListener("click", () => {
+      haptic(6);
+      this.expensesVisibleLimit = items.length;
+      this.renderExpenses();
     });
   }
 
@@ -2000,10 +2097,12 @@ class LifeApp {
       0
     );
 
-    // 1. Budget max global (carte clé sombre)
-    const baseCur = group.base_currency || "CHF";
+    // 1. Budget max global (carte clé sombre — exclut les catégories hors-budget)
+    const baseCur = (group.base_currency || "CHF").toUpperCase();
+    const dispCur = (this.displayCurrency || baseCur).toUpperCase();
     const isConv = this.isDisplayConverted();
-    const gb = computeGlobalBudgetStatus(group.global_budget_cents, totalSpentCents);
+    const tracked = computeBudgetTrackedTotals(categories, expenses, baseCur);
+    const gb = computeGlobalBudgetStatus(group.global_budget_cents, tracked.includedSpentCents);
     const barColor =
       gb.status === "over"
         ? "var(--dark-red)"
@@ -2060,9 +2159,18 @@ class LifeApp {
                   : `Plafond : ${escapeHtml(this.fmtAmount(gb.capCents, { compact: true }))}`
               }</span>
             </div>
+            ${
+              tracked.excludedSpentCents > 0
+                ? `<div class="cat-foot num" style="margin-top:4px">
+                    <span>Hors budget (perso) : ${escapeHtml(
+                      this.fmtAmount(tracked.excludedSpentCents, { approxIfConverted: true })
+                    )}</span>
+                  </div>`
+                : ""
+            }
           `
           : `<div class="card-sub">Aucun plafond global — dépensé : <strong class="num">${escapeHtml(
-              this.fmtAmount(totalSpentCents, { approxIfConverted: true })
+              this.fmtAmount(tracked.includedSpentCents, { approxIfConverted: true })
             )}</strong></div>`
       }
     `;
@@ -2071,11 +2179,24 @@ class LifeApp {
       .getElementById("editGlobalBudgetBtn")
       ?.addEventListener("click", () => openGlobalBudgetModal(this));
 
-    // 2. Bourses / cagnottes (CHF / EUR)
+    // 2. Bourses / cagnottes (calculées en CHF de référence -> zéro ≈ en vue CHF, ≈ + rappel CHF en EUR)
+    const fmtGrant = (baseGrantCents) => {
+      const chfCents = convertDisplayCents(baseGrantCents, baseCur, "CHF", this.displayFxRate);
+      if (dispCur === "CHF") {
+        return { main: formatCents(chfCents, "CHF", { compact: true }), sub: "" };
+      }
+      const dispCents = convertDisplayCents(baseGrantCents, baseCur, dispCur, this.displayFxRate);
+      return {
+        main: `${dispCents !== 0 ? "≈ " : ""}${formatCents(dispCents, dispCur, { compact: true })}`,
+        sub: chfCents > 0 ? formatCents(chfCents, "CHF", { compact: true }) : "",
+      };
+    };
+
     const totalGrantsCents = members.reduce(
       (s, m) => s + Math.trunc(Number(m.initial_grant_cents) || 0),
       0
     );
+    const totalGrantDisp = fmtGrant(totalGrantsCents);
     const grantsGapCents = gb.capCents > 0 ? totalGrantsCents - gb.capCents : null;
     const myUid = this.session?.user?.id;
 
@@ -2084,9 +2205,9 @@ class LifeApp {
         <div>
           <h2 class="card-title">🎓 Bourses</h2>
           <div class="card-sub num">
-            Total : <strong>${escapeHtml(
-              this.fmtAmount(totalGrantsCents, { compact: true, approxIfConverted: true })
-            )}</strong>${
+            Total : <strong>${escapeHtml(totalGrantDisp.main)}</strong>${
+      totalGrantDisp.sub ? ` (${escapeHtml(totalGrantDisp.sub)})` : ""
+    }${
       grantsGapCents !== null
         ? ` • Écart vs budget max : <strong class="${grantsGapCents >= 0 ? "pos" : "neg"}">${escapeHtml(
             this.fmtAmount(grantsGapCents, { showSign: true, compact: true, approxIfConverted: true })
@@ -2100,19 +2221,18 @@ class LifeApp {
         ${members
           .map((m) => {
             const canEditM = this.isAdmin() || this.isDemoMode || m.user_id === myUid || (!m.user_id && canWrite);
+            const gDisp = fmtGrant(m.initial_grant_cents || 0);
             return `
             <div class="transfer-card">
               <div class="member-ident">
                 <span class="avatar-dot" style="background:${escapeHtml(m.color)}"></span>
-                <span class="member-name">${escapeHtml(m.display_name)}</span>
+                <div>
+                  <div class="member-name">${escapeHtml(m.display_name)}</div>
+                  ${gDisp.sub ? `<div class="card-sub num">${escapeHtml(gDisp.sub)}</div>` : ""}
+                </div>
               </div>
               <div class="btn-row" style="align-items:center">
-                <strong class="num">${escapeHtml(
-                  this.fmtAmount(m.initial_grant_cents || 0, {
-                    compact: true,
-                    approxIfConverted: true,
-                  })
-                )}</strong>
+                <strong class="num">${escapeHtml(gDisp.main)}</strong>
                 ${
                   canEditM
                     ? `<button type="button" class="btn btn-sm" data-budget-edit-member="${escapeHtml(
@@ -2141,7 +2261,6 @@ class LifeApp {
     document.getElementById("addRecurringBtn").classList.toggle("hidden", !canWrite);
     document.getElementById("generateDueBtn").classList.toggle("hidden", !canWrite);
 
-    const dispCur = (this.displayCurrency || baseCur).toUpperCase();
     const catEl = document.getElementById("manageBudgetsList");
     catEl.innerHTML = budgets.length
       ? budgets
@@ -2182,22 +2301,18 @@ class LifeApp {
                 <div class="cat-label-wrap">
                   <span class="swatch" style="background:${escapeHtml(c.color)}"></span>
                   <span>${escapeHtml(c.label)}</span>
-                  ${c._pending ? `<span title="En attente de synchro">⏳</span>` : ""}
-                </div>
-                <div class="btn-row" style="align-items:center">
-                  <span class="num" style="font-size:0.86rem">
-                    <strong>${escapeHtml(spentTxt)}</strong>${
-              capTxt ? ` <span style="color:var(--muted)">/ ${escapeHtml(capTxt)}</span>` : ""
-            }
-                  </span>
                   ${
-                    canWrite
-                      ? `<button type="button" class="btn btn-sm" data-edit-cat="${escapeHtml(
-                          c.id
-                        )}">Éditer</button>`
+                    cd.excludeFromGlobalBudget
+                      ? `<span class="badge badge-muted">Hors budget</span>`
                       : ""
                   }
+                  ${c._pending ? `<span title="En attente de synchro">⏳</span>` : ""}
                 </div>
+                <span class="num" style="font-size:0.86rem">
+                  <strong>${escapeHtml(spentTxt)}</strong>${
+              capTxt ? ` <span style="color:var(--muted)">/ ${escapeHtml(capTxt)}</span>` : ""
+            }
+                </span>
               </div>
               ${
                 c.budgetCents > 0
@@ -2206,7 +2321,7 @@ class LifeApp {
                     </div>`
                   : ""
               }
-              <div class="cat-foot">
+              <div class="cat-foot" style="flex-wrap:wrap">
                 <span>${c.budgetCents > 0 ? `${c.pctRaw}%` : "Sans plafond"}${
               cd.capIsApprox && cd.capFixedCents > 0
                 ? ` · Budget ${escapeHtml(
@@ -2222,10 +2337,30 @@ class LifeApp {
                     : ""
                 }
               </div>
+              <div class="cat-actions-row">
+                <button type="button" class="btn btn-sm" data-detail-cat="${escapeHtml(c.id)}">
+                  Dépenses (${catExps.length})
+                </button>
+                ${
+                  canWrite
+                    ? `<button type="button" class="btn btn-sm" data-edit-cat="${escapeHtml(
+                        c.id
+                      )}">Éditer</button>`
+                    : ""
+                }
+              </div>
             </div>`;
           })
           .join("")
       : `<div class="empty-state">Aucune catégorie — appuie sur « Template » ou « + Catégorie ».</div>`;
+
+    catEl.querySelectorAll("[data-detail-cat]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        haptic(6);
+        const c = categories.find((x) => x.id === btn.dataset.detailCat);
+        if (c) openCategoryDetailModal(this, c);
+      });
+    });
 
     catEl.querySelectorAll("[data-edit-cat]").forEach((btn) => {
       btn.addEventListener("click", () => {

@@ -1986,3 +1986,53 @@ details.card-accordion .card-accordion-body {
   color: var(--tiffany);
   cursor: pointer;
 }
+
+/* ---------- Toggle Row, Category Detail & Load More ---------- */
+.toggle-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 12px 13px;
+  cursor: pointer;
+}
+
+.toggle-row-title {
+  font-size: 0.87rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.toggle-row input[type="checkbox"] {
+  width: 22px;
+  height: 22px;
+  min-height: 22px;
+  flex-shrink: 0;
+  accent-color: var(--btn-primary-bg);
+  margin: 0;
+}
+
+.cat-actions-row {
+  display: flex;
+  justify-content: flex-end;
+  gap: 7px;
+  margin-top: 9px;
+  padding-top: 9px;
+  border-top: 1px solid var(--border);
+}
+
+.cat-detail-summary {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 14px;
+}
+
+.load-more-bar {
+  display: flex;
+  gap: 8px;
+  margin-top: 6px;
+}

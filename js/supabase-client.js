@@ -301,8 +301,23 @@ export async function removeMember(groupId, member) {
 }
 
 // ============================================================================
-// CHARGEMENT COMPLET D'UN GROUPE
+// CHARGEMENT COMPLET D'UN GROUPE (pagination auto > 1000 lignes pour 0 troncature)
 // ============================================================================
+
+async function fetchAllPaginated(buildQuery, pageSize = 1000) {
+  const all = [];
+  let from = 0;
+  for (let page = 0; page < 50; page++) {
+    const { data, error } = await buildQuery().range(from, from + pageSize - 1);
+    if (error) return { data: null, error };
+    if (Array.isArray(data) && data.length > 0) {
+      all.push(...data);
+    }
+    if (!data || data.length < pageSize) break;
+    from += pageSize;
+  }
+  return { data: all, error: null };
+}
 
 export async function fetchGroupData(groupId) {
   const sb = getSupabaseClient();
@@ -328,19 +343,29 @@ export async function fetchGroupData(groupId) {
       .eq("group_id", groupId)
       .order("sort_order", { ascending: true })
       .order("created_at", { ascending: true }),
-    sb
-      .from("expenses")
-      .select("*")
-      .eq("group_id", groupId)
-      .order("expense_date", { ascending: false })
-      .order("created_at", { ascending: false }),
-    sb.from("expense_splits").select("*").eq("group_id", groupId),
-    sb
-      .from("settlements")
-      .select("*")
-      .eq("group_id", groupId)
-      .order("settlement_date", { ascending: false })
-      .order("created_at", { ascending: false }),
+    fetchAllPaginated(() =>
+      sb
+        .from("expenses")
+        .select("*")
+        .eq("group_id", groupId)
+        .order("expense_date", { ascending: false })
+        .order("created_at", { ascending: false })
+    ),
+    fetchAllPaginated(() =>
+      sb
+        .from("expense_splits")
+        .select("*")
+        .eq("group_id", groupId)
+        .order("created_at", { ascending: true })
+    ),
+    fetchAllPaginated(() =>
+      sb
+        .from("settlements")
+        .select("*")
+        .eq("group_id", groupId)
+        .order("settlement_date", { ascending: false })
+        .order("created_at", { ascending: false })
+    ),
     sb
       .from("recurring_expenses")
       .select("*")

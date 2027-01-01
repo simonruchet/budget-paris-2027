@@ -13,6 +13,9 @@ import {
   computeImpliedFxRate,
   parseCategoryBudgetMeta,
   encodeCategoryBudgetMeta,
+  computeCategoryDisplay,
+  computeCategoryBudgets,
+  filterExpenses,
   formatCents,
   getLocalISODate,
   computeSplits,
@@ -43,6 +46,58 @@ export function openModal(title, htmlContent, { fullMobile = false } = {}) {
   sheetPanel().classList.toggle("full-mobile", fullMobile);
   modalRoot().classList.remove("hidden");
   document.body.classList.add("sheet-open");
+}
+
+/**
+ * Fenêtre de confirmation explicite mobile-first (remplace les actions risquées silencieuses).
+ */
+export function openConfirmSheet({
+  title = "Confirmer",
+  message = "",
+  note = "",
+  confirmLabel = "Valider",
+  cancelLabel = "Annuler",
+  danger = false,
+  onConfirm,
+}) {
+  const html = `
+    <div class="form-stack">
+      <p style="margin:0;font-size:0.93rem;line-height:1.45;color:var(--text)">${escapeHtml(
+        message
+      ).replace(/\n/g, "<br/>")}</p>
+      ${
+        note
+          ? `<div class="banner ${danger ? "banner-error" : "banner-warn"}" style="margin:0">${escapeHtml(
+              note
+            )}</div>`
+          : ""
+      }
+      <div class="btn-row" style="margin-top:6px">
+        <button type="button" class="btn" style="flex:1" id="confirmSheetCancelBtn">${escapeHtml(
+          cancelLabel
+        )}</button>
+        <button type="button" class="btn ${
+          danger ? "btn-danger" : "btn-primary"
+        }" style="flex:1" id="confirmSheetOkBtn">${escapeHtml(confirmLabel)}</button>
+      </div>
+    </div>
+  `;
+  openModal(title, html);
+  document.getElementById("confirmSheetCancelBtn")?.addEventListener("click", () => {
+    haptic(6);
+    closeModal();
+  });
+  document.getElementById("confirmSheetOkBtn")?.addEventListener("click", async () => {
+    const btn = document.getElementById("confirmSheetOkBtn");
+    if (btn) btn.disabled = true;
+    try {
+      haptic(12);
+      closeModal();
+      if (onConfirm) await onConfirm();
+    } catch (err) {
+      if (btn) btn.disabled = false;
+    }
+  });
 }
 
 function renderColorPickerHtml(
@@ -110,7 +165,7 @@ function bindColorPicker(idPrefix, initialColor, onChange) {
 // TIROIR PLEIN ÉCRAN : AJOUTER / MODIFIER UNE DÉPENSE
 // ============================================================================
 
-export function openExpenseModal(app, existingExpense = null) {
+export function openExpenseModal(app, existingExpense = null, { defaultCategoryId = null } = {}) {
   const { group, members, categories, splits } = app.data;
   const canWrite = app.canWrite();
   const isEdit = Boolean(existingExpense);
@@ -203,7 +258,7 @@ export function openExpenseModal(app, existingExpense = null) {
   let pendingReceiptFile = null;
 
   let selectedPayerId = defaultPayerId;
-  let selectedCategoryId = existingExpense?.category_id || "";
+  let selectedCategoryId = existingExpense?.category_id || defaultCategoryId || "";
   const hasAdvancedData = Boolean(
     existingExpense?.color ||
       existingExpense?.notes ||
@@ -834,7 +889,8 @@ export function openMemberProfileModal(app, member) {
   const isMe = !app.isDemoMode && member.user_id === app.session?.user?.id;
   const canEditIdentity = isAdmin || isMe || app.isDemoMode || (!member.user_id && app.canWrite());
 
-  let grantCur = app.displayCurrency || baseCur;
+  // Les bourses sont calculées en CHF par défaut (tout en laissant le choix CHF/EUR)
+  let grantCur = "CHF";
   const displayedGrant = convertDisplayCents(
     member.initial_grant_cents || 0,
     baseCur,
@@ -980,7 +1036,7 @@ export function openAddMemberModal(app) {
   const { group, members } = app.data;
   const baseCur = group.base_currency || "CHF";
   const nextColor = PROFILE_COLORS[members.length % PROFILE_COLORS.length];
-  let grantCur = app.displayCurrency || baseCur;
+  let grantCur = "CHF";
 
   const html = `
     <form id="addMemberForm" class="form-stack">
@@ -1366,23 +1422,22 @@ export function openEditGroupModal(app, group) {
     }
   });
 
-  document.getElementById("egDeleteBtn").addEventListener("click", async () => {
-    const ok = confirm(
-      `Supprimer définitivement « ${group.name} » ?\nToutes ses dépenses, catégories et virements seront supprimés.`
-    );
-    if (!ok) return;
-    const btn = document.getElementById("egDeleteBtn");
-    btn.disabled = true;
-    btn.textContent = "Suppression…";
-    try {
-      await app.handleDeleteGroup(group);
-      haptic(18);
-      closeModal();
-    } catch (err) {
-      btn.disabled = false;
-      btn.textContent = "Supprimer ce groupe";
-      app.toast(formatErrorMessage(err), true);
-    }
+  document.getElementById("egDeleteBtn").addEventListener("click", () => {
+    openConfirmSheet({
+      title: "Supprimer ce groupe ?",
+      message: `Tu vas supprimer définitivement « ${group.name} ».`,
+      note: "Action irréversible : toutes les dépenses, catégories, bourses et virements de ce groupe seront supprimés.",
+      confirmLabel: "Supprimer définitivement",
+      cancelLabel: "Annuler",
+      danger: true,
+      onConfirm: async () => {
+        try {
+          await app.handleDeleteGroup(group);
+        } catch (err) {
+          app.toast(formatErrorMessage(err), true);
+        }
+      },
+    });
   });
 }
 
@@ -1514,9 +1569,11 @@ export function openCategoryModal(app, category = null) {
         amountCents: 0,
         cleanHint: "",
         hasFixedCurrency: false,
+        excludeFromGlobalBudget: false,
       };
   let cur = catMeta.currency === "EUR" ? "EUR" : "CHF";
   const initialCents = catMeta.amountCents;
+  const includeInGlobalInit = !catMeta.excludeFromGlobalBudget;
 
   const html = `
     <form id="categoryModalForm" class="form-stack">
@@ -1553,6 +1610,13 @@ export function openCategoryModal(app, category = null) {
         </div>
         <span class="card-sub">Ce budget reste fixé dans la devise choisie ci-dessus.</span>
       </div>
+      <label class="toggle-row" for="catIncludeGlobal">
+        <div>
+          <div class="toggle-row-title">Inclure dans le budget général</div>
+          <div class="card-sub">Décoche pour les dépenses perso (ex. argent de poche).</div>
+        </div>
+        <input type="checkbox" id="catIncludeGlobal" ${includeInGlobalInit ? "checked" : ""} />
+      </label>
       <div class="field">
         <label for="catThreshold">Alerte à (%)</label>
         <input type="number" id="catThreshold" min="10" max="100" value="${
@@ -1589,14 +1653,22 @@ export function openCategoryModal(app, category = null) {
     });
   });
 
-  document.getElementById("catDelBtn")?.addEventListener("click", async () => {
-    if (!confirm(`Supprimer « ${category.label} » ?`)) return;
-    try {
-      await app.handleDeleteCategory(category);
-      closeModal();
-    } catch (err) {
-      app.toast(formatErrorMessage(err), true);
-    }
+  document.getElementById("catDelBtn")?.addEventListener("click", () => {
+    openConfirmSheet({
+      title: "Supprimer cette catégorie ?",
+      message: `Supprimer « ${category.label} » ?`,
+      note: "Tes dépenses déjà enregistrées ne seront PAS supprimées : elles passeront simplement en « Sans catégorie ».",
+      confirmLabel: "Supprimer",
+      cancelLabel: "Annuler",
+      danger: true,
+      onConfirm: async () => {
+        try {
+          await app.handleDeleteCategory(category);
+        } catch (err) {
+          app.toast(formatErrorMessage(err), true);
+        }
+      },
+    });
   });
 
   document.getElementById("categoryModalForm").addEventListener("submit", async (e) => {
@@ -1606,6 +1678,7 @@ export function openCategoryModal(app, category = null) {
     try {
       const rawCents = Math.max(0, parseAmountToCents(budgetInput.value));
       const baseCents = convertDisplayCents(rawCents, cur, baseCur, app.displayFxRate);
+      const excludeFromGlobalBudget = !document.getElementById("catIncludeGlobal").checked;
       await app.handleSaveCategory({
         id: category?.id || null,
         label: document.getElementById("catLabel").value.trim(),
@@ -1616,7 +1689,9 @@ export function openCategoryModal(app, category = null) {
           100,
           Math.max(10, Number(document.getElementById("catThreshold").value) || 80)
         ),
-        hint: encodeCategoryBudgetMeta(catMeta.cleanHint, cur, rawCents),
+        hint: encodeCategoryBudgetMeta(catMeta.cleanHint, cur, rawCents, {
+          excludeFromGlobalBudget,
+        }),
       });
       haptic(12);
       closeModal();
@@ -1625,6 +1700,164 @@ export function openCategoryModal(app, category = null) {
       app.toast(formatErrorMessage(err), true);
     }
   });
+}
+
+// ============================================================================
+// TIROIR PLEIN ÉCRAN : DÉTAIL D'UNE CATÉGORIE (HISTORIQUE + TRI)
+// ============================================================================
+
+export function openCategoryDetailModal(app, category) {
+  const { group, members, categories, expenses, splits } = app.data;
+  const baseCur = (group.base_currency || "CHF").toUpperCase();
+  const dispCur = (app.displayCurrency || baseCur).toUpperCase();
+  const canWrite = app.canWrite();
+  const memberById = new Map(members.map((m) => [m.id, m]));
+  const catById = new Map(categories.map((c) => [c.id, c]));
+  const splitsByExp = new Map();
+  for (const s of splits) {
+    if (!splitsByExp.has(s.expense_id)) splitsByExp.set(s.expense_id, []);
+    splitsByExp.get(s.expense_id).push(s);
+  }
+
+  const budgetObj =
+    computeCategoryBudgets([category], expenses)[0] || {
+      ...category,
+      budgetCents: Math.trunc(Number(category.budget_cents) || 0),
+      spentCents: 0,
+      remainingCents: 0,
+      pctRaw: 0,
+      pctBar: 0,
+      status: "neutral",
+    };
+  const catExpsAll = expenses.filter((e) => e.category_id === category.id);
+  const cd = computeCategoryDisplay(budgetObj, catExpsAll, baseCur, dispCur, app.displayFxRate);
+
+  let sortBy = "date_desc";
+
+  const spentTxt = `${cd.spentIsApprox ? "≈ " : ""}${formatCents(cd.spentDisplayCents, dispCur)}`;
+  const capTxt =
+    budgetObj.budgetCents > 0
+      ? `${cd.capIsApprox ? "≈ " : ""}${formatCents(cd.capDisplayCents, dispCur, {
+          compact: true,
+        })}`
+      : "";
+  const barColor =
+    budgetObj.status === "over"
+      ? "var(--rose)"
+      : budgetObj.status === "warn"
+      ? "var(--amber-vivid)"
+      : category.color;
+
+  const html = `
+    <div class="form-stack">
+      <div class="cat-detail-summary">
+        <div class="cat-top" style="margin-bottom:4px">
+          <div class="cat-label-wrap">
+            <span class="swatch" style="background:${escapeHtml(category.color)}"></span>
+            <span>${escapeHtml(category.label)}</span>
+            ${
+              cd.excludeFromGlobalBudget
+                ? `<span class="badge badge-muted">Hors budget</span>`
+                : ""
+            }
+          </div>
+          <span class="badge badge-muted num">${catExpsAll.length} dépense${
+    catExpsAll.length > 1 ? "s" : ""
+  }</span>
+        </div>
+        <div class="budget-big-row" style="margin:4px 0 8px">
+          <div class="budget-big-val num">${escapeHtml(spentTxt)}</div>
+          ${
+            capTxt
+              ? `<span class="card-sub num">/ ${escapeHtml(capTxt)}${
+                  cd.capIsApprox
+                    ? ` (${escapeHtml(
+                        formatCents(cd.capFixedCents, cd.capCurrency, { compact: true })
+                      )})`
+                    : ""
+                }</span>`
+              : `<span class="card-sub">Sans plafond</span>`
+          }
+        </div>
+        ${
+          budgetObj.budgetCents > 0
+            ? `<div class="progress-track">
+                <div class="progress-fill" style="width:${budgetObj.pctBar}%;background:${barColor}"></div>
+              </div>`
+            : ""
+        }
+        ${
+          canWrite
+            ? `<div class="btn-row" style="margin-top:10px">
+                <button type="button" class="btn btn-primary btn-sm" id="catDetailAddExpBtn">+ Dépense</button>
+                <button type="button" class="btn btn-sm" id="catDetailEditBtn">Éditer catégorie</button>
+              </div>`
+            : ""
+        }
+      </div>
+
+      <div class="filter-bar" id="catDetailSortBar" role="group" aria-label="Tri des dépenses">
+        <button type="button" class="chip active" data-cd-sort="date_desc">Récentes</button>
+        <button type="button" class="chip" data-cd-sort="date_asc">Anciennes</button>
+        <button type="button" class="chip" data-cd-sort="amount_desc">Plus grosses ↓</button>
+        <button type="button" class="chip" data-cd-sort="amount_asc">Plus petites ↑</button>
+      </div>
+
+      <div class="exp-list" id="catDetailExpList"></div>
+    </div>
+  `;
+
+  openModal(category.short_label || category.label, html, { fullMobile: true });
+
+  const renderList = () => {
+    const { items } = filterExpenses({
+      expenses: catExpsAll,
+      selectedMemberIds: [],
+      selectedCategoryId: "all",
+      searchQuery: "",
+      sortBy,
+      memberById,
+      categoryById: catById,
+    });
+    const listEl = document.getElementById("catDetailExpList");
+    if (!listEl) return;
+    if (!items.length) {
+      listEl.innerHTML = `<div class="empty-state">Aucune dépense dans cette catégorie.</div>`;
+      return;
+    }
+    listEl.innerHTML = items
+      .map((e) => app.renderExpenseCardHtml(e, memberById, catById, splitsByExp))
+      .join("");
+    listEl.querySelectorAll("[data-open-expense]").forEach((card) => {
+      card.addEventListener("click", () => {
+        const exp = expenses.find((x) => x.id === card.dataset.openExpense);
+        if (exp) openExpenseModal(app, exp);
+      });
+    });
+  };
+
+  document.querySelectorAll("#catDetailSortBar [data-cd-sort]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      haptic(6);
+      sortBy = btn.dataset.cdSort;
+      document
+        .querySelectorAll("#catDetailSortBar [data-cd-sort]")
+        .forEach((b) => b.classList.toggle("active", b === btn));
+      renderList();
+    });
+  });
+
+  document.getElementById("catDetailAddExpBtn")?.addEventListener("click", () => {
+    haptic(8);
+    openExpenseModal(app, null, { defaultCategoryId: category.id });
+  });
+
+  document.getElementById("catDetailEditBtn")?.addEventListener("click", () => {
+    haptic(8);
+    openCategoryModal(app, category);
+  });
+
+  renderList();
 }
 
 // ============================================================================

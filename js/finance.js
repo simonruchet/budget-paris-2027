@@ -757,38 +757,91 @@ export function getExpenseDisplayAmounts(exp, baseCurrency, displayCurrency, dis
 }
 
 const CAT_FX_TAG_RE = /\s*\[fx:([A-Z]{3}):(\d+)\]\s*/;
+const CAT_NO_BUDGET_TAG_RE = /\s*\[no-budget\]\s*/;
 
 /**
- * Lit la devise fixe d'un budget de catégorie (encodée sans migration SQL dans `hint` sous forme `[fx:CHF:558000]`).
- * Rétro-compatible à 100 % : sans tag, la devise de référence est la devise de base du groupe.
+ * Lit les métadonnées de budget d'une catégorie (encodées sans migration SQL dans `hint` :
+ * `[fx:CHF:558000]` pour la devise/plafond fixe, `[no-budget]` si exclue du budget général).
+ * Rétro-compatible à 100 % : par défaut, toute catégorie est incluse dans le budget général.
  */
 export function parseCategoryBudgetMeta(cat, baseCurrency = "CHF") {
   const baseCur = (baseCurrency || "CHF").toUpperCase();
   const rawHint = String(cat?.hint || "");
-  const match = rawHint.match(CAT_FX_TAG_RE);
+  const excludeFromGlobalBudget = CAT_NO_BUDGET_TAG_RE.test(rawHint);
+  const withoutFlag = rawHint.replace(CAT_NO_BUDGET_TAG_RE, " ");
+  const match = withoutFlag.match(CAT_FX_TAG_RE);
   if (match) {
     const currency = match[1].toUpperCase();
     const amountCents = Math.max(0, parseInt(match[2], 10) || 0);
-    const cleanHint = rawHint.replace(CAT_FX_TAG_RE, " ").trim();
-    return { currency, amountCents, cleanHint, hasFixedCurrency: true };
+    const cleanHint = withoutFlag.replace(CAT_FX_TAG_RE, " ").trim();
+    return {
+      currency,
+      amountCents,
+      cleanHint,
+      hasFixedCurrency: true,
+      excludeFromGlobalBudget,
+    };
   }
   return {
     currency: baseCur,
     amountCents: Math.max(0, Math.trunc(Number(cat?.budget_cents) || 0)),
-    cleanHint: rawHint.trim(),
+    cleanHint: withoutFlag.trim(),
     hasFixedCurrency: false,
+    excludeFromGlobalBudget,
   };
 }
 
 /**
- * Encode la devise fixe et le montant exact d'une catégorie dans `hint` tout en préservant l'éventuel texte existant.
+ * Encode la devise fixe, le montant exact et l'option hors-budget d'une catégorie dans `hint`
+ * tout en préservant l'éventuel texte existant.
  */
-export function encodeCategoryBudgetMeta(rawHint, currency, amountCents) {
-  const clean = String(rawHint || "").replace(CAT_FX_TAG_RE, " ").trim();
+export function encodeCategoryBudgetMeta(
+  rawHint,
+  currency,
+  amountCents,
+  { excludeFromGlobalBudget = false } = {}
+) {
+  const clean = String(rawHint || "")
+    .replace(CAT_NO_BUDGET_TAG_RE, " ")
+    .replace(CAT_FX_TAG_RE, " ")
+    .trim();
   const cur = (currency || "CHF").toUpperCase();
   const cents = Math.max(0, Math.trunc(Number(amountCents) || 0));
-  const tag = `[fx:${cur}:${cents}]`;
-  return clean ? `${clean} ${tag}` : tag;
+  const parts = [];
+  if (clean) parts.push(clean);
+  parts.push(`[fx:${cur}:${cents}]`);
+  if (excludeFromGlobalBudget) parts.push("[no-budget]");
+  return parts.join(" ");
+}
+
+/**
+ * Sépare les dépenses incluses dans le budget général des dépenses personnelles/hors-budget.
+ */
+export function computeBudgetTrackedTotals(categories = [], expenses = [], baseCurrency = "CHF") {
+  const excludedIds = new Set();
+  for (const c of categories) {
+    if (parseCategoryBudgetMeta(c, baseCurrency).excludeFromGlobalBudget) {
+      excludedIds.add(c.id);
+    }
+  }
+  let includedSpentCents = 0;
+  let excludedSpentCents = 0;
+  let totalSpentCents = 0;
+  for (const e of expenses) {
+    const amt = Math.trunc(Number(e.amount_group_cents) || 0);
+    totalSpentCents += amt;
+    if (e.category_id && excludedIds.has(e.category_id)) {
+      excludedSpentCents += amt;
+    } else {
+      includedSpentCents += amt;
+    }
+  }
+  return {
+    includedSpentCents,
+    excludedSpentCents,
+    totalSpentCents,
+    excludedCategoryIds: excludedIds,
+  };
 }
 
 /**
@@ -854,6 +907,7 @@ export function computeCategoryDisplay(
     remainingDisplayCents,
     remainingIsApprox,
     cleanHint: meta.cleanHint,
+    excludeFromGlobalBudget: meta.excludeFromGlobalBudget,
   };
 }
 
